@@ -4,6 +4,8 @@ import io
 import os
 import zlib
 import difflib
+import hmac
+import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
@@ -12,6 +14,7 @@ import plotly.express as px
 import streamlit as st
 
 import tiara
+import tim
 
 st.set_page_config(
     page_title="Productivity & KPI Tracker",
@@ -827,10 +830,137 @@ def render_control_tab(tickets, info, now, d_start, d_end, nops, master_df, excl
                        file_name=f"Kontrol_Tiket_{now:%Y%m%d_%H%M}.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
+def secret(name):
+    try:
+        return str(st.secrets.get(name, "") or "").strip()
+    except Exception:       # secrets.toml belum ada
+        return ""
+
+@st.cache_data(ttl=60, show_spinner=False)
+def load_team(url, key):
+    return tim.Store(url, key).load()
+
+@st.cache_resource
+def last_team():
+    """Daftar tim terakhir yang berhasil dibaca, dipakai bila database sedang tidak bisa dihubungi."""
+    return {}
+
+def team_label(m):
+    return f"{m['nama']} · {m['nop']}" + ("" if m['aktif'] else " (nonaktif)")
+
+def render_team_tab(members, version, store, problem, excluded):
+    section_title("Kelola Tim", "Ubah nama, ganti orang, atau tambah anggota tanpa memperbarui file Excel.")
+    if st.session_state.get('team_msg'):
+        for kind, text in st.session_state.pop('team_msg'): note(kind, text)
+    active = [m for m in members if m['aktif']]
+    kpi_strip([
+        ("Anggota aktif", f"{len(active):,}", "Dihitung dalam KPI"),
+        ("NOP", f"{len({m['nop'] for m in active}):,}", "Dengan anggota aktif"),
+        ("Nonaktif", f"{len(members) - len(active):,}", "Tidak dihitung dalam KPI"),
+        ("Sumber daftar", "Aplikasi" if version else "Excel", f"Versi {version}" if version else file_master_name),
+    ])
+
+    pin = secret('PIN_ADMIN')
+    if store is None or len(pin) < 6:
+        note("warn", "<b>Perubahan belum bisa disimpan.</b> Isi <b>SUPABASE_URL</b>, <b>SUPABASE_KEY</b>, dan <b>PIN_ADMIN</b> "
+                     "(minimal 6 karakter) di Streamlit, menu Settings, bagian Secrets.")
+    elif problem:
+        note("crit", f"<b>Perubahan sementara dikunci</b> karena {esc(problem)}. Coba muat ulang halaman ini.")
+    elif not st.session_state.get('team_admin'):
+        with st.form("team_pin"):
+            typed = st.text_input("PIN admin", type="password", help="Diperlukan untuk mengubah daftar tim.")
+            if st.form_submit_button("Buka menu perubahan", type="primary"):
+                if hmac.compare_digest(typed.strip().encode(), pin.encode()):
+                    st.session_state['team_admin'] = True
+                    st.rerun()
+                time.sleep(1)
+                st.error("PIN salah.")
+    else:
+        render_team_forms(members, version, store, excluded)
+
+    find = st.text_input("Cari anggota", key="team_find", placeholder="Nama, nama lama, atau NOP")
+    table = pd.DataFrame([{'Nama PIC': m['nama'], 'NOP': m['nop'], 'Role': m['role'],
+                           'Status': 'Aktif' if m['aktif'] else 'Nonaktif', 'Nama Lama di Tiket': ', '.join(m['nama_lama'])}
+                          for m in members], columns=['Nama PIC', 'NOP', 'Role', 'Status', 'Nama Lama di Tiket'])
+    table = table.sort_values(['NOP', 'Nama PIC'])
+    shown = table
+    if find.strip():
+        shown = table[table.apply(lambda r: find.strip().lower() in ' '.join(r).lower(), axis=1).astype(bool)]
+    show_df(shown, hide_index=True)
+    st.download_button("Download Daftar Tim (.xlsx)", data=build_excel([("Daftar Tim", table, False)]), key="team_xlsx",
+                       file_name="Daftar_Tim.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+def render_team_forms(members, version, store, excluded):
+    def save(change, text, names=()):
+        try:
+            store.save(version, change(), text)
+        except tim.TimError as e:
+            st.error(str(e))
+            return
+        except tim.ConflictError:
+            load_team.clear()
+            st.error("Daftar tim baru saja diubah orang lain. Muat ulang halaman, lalu ulangi perubahan Anda.")
+            return
+        except tim.StoreError as e:
+            st.error(f"Belum tersimpan: {e}.")
+            return
+        load_team.clear()
+        msg = [("ok", f"<b>Tersimpan.</b> {esc(text)}")]
+        hidden = [n for n in map(tim.clean_name, names) if any(ex in n.lower() for ex in excluded)]
+        if hidden:
+            msg.append(("warn", f"<b>{esc(', '.join(hidden))}</b> tidak akan tampil di KPI karena termasuk nama yang dikecualikan aplikasi."))
+        st.session_state['team_msg'] = msg
+        st.rerun()
+
+    nops = sorted({m['nop'] for m in members})
+    roles = sorted({m['role'] for m in members if m['role']})
+    new_nop = "+ NOP baru"
+    t_edit, t_add = st.tabs(["Ubah atau ganti anggota", "Tambah anggota"])
+
+    with t_edit:
+        order = sorted(range(len(members)), key=lambda i: (not members[i]['aktif'], members[i]['nama']))
+        idx = st.selectbox("Pilih anggota", order, index=None, format_func=lambda i: team_label(members[i]),
+                           placeholder="Ketik nama untuk mencari", key=f"team_pick_{version}")
+        if idx is not None:
+            m = members[idx]
+            fix, swap = "Orang yang sama, datanya diperbaiki", "Diganti orang baru"
+            mode = st.radio("Jenis perubahan", [fix, swap], horizontal=True, key=f"team_mode_{version}_{idx}") if m['aktif'] else fix
+            st.caption("Tiket dengan nama lama tetap dihitung untuk nama yang baru." if mode == fix else
+                       "Orang lama menjadi nonaktif. Tiketnya tidak dipindahkan ke orang baru dan tidak lagi dihitung dalam KPI.")
+            with st.form(f"team_edit_{version}_{idx}_{mode == fix}"):
+                nama = st.text_input("Nama" if mode == fix else "Nama orang baru", value=m['nama'] if mode == fix else "")
+                c1, c2 = st.columns(2)
+                role_opts = [""] + roles
+                role = c1.selectbox("Role", role_opts, index=role_opts.index(m['role']))
+                if mode == fix:
+                    nop = c2.selectbox("NOP", nops, index=nops.index(m['nop']))
+                    aktif = st.checkbox("Aktif (dihitung dalam KPI)", value=m['aktif'])
+                else:
+                    c2.text_input("NOP", value=m['nop'], disabled=True)
+                if st.form_submit_button("Simpan perubahan", type="primary"):
+                    new = tim.clean_name(nama)
+                    if mode == fix:
+                        save(lambda: tim.edit(members, idx, nama, nop, role, aktif),
+                             f"{team_label(m)} menjadi {team_label(dict(nama=new, nop=nop, aktif=aktif))}.", [nama])
+                    else:
+                        save(lambda: tim.replace(members, idx, nama, role), f"{team_label(m)} diganti {new}.", [nama])
+
+    with t_add:
+        nop_pick = st.selectbox("NOP", nops + [new_nop], index=None, placeholder="Pilih NOP", key=f"team_nop_{version}")
+        with st.form(f"team_add_{version}"):
+            typed_nop = st.text_input("Nama NOP baru", placeholder="Contoh: NOP Balikpapan") if nop_pick == new_nop else ""
+            text = st.text_area("Nama anggota (satu nama per baris)", height=120)
+            role = st.selectbox("Role", [""] + roles)
+            if st.form_submit_button("Tambah ke tim", type="primary"):
+                nop = (format_nop(typed_nop) if typed_nop.strip() else "") if nop_pick == new_nop else (nop_pick or "")
+                names = [n for n in map(tim.clean_name, text.splitlines()) if n]
+                save(lambda: tim.add(members, names, nop, role), f"Ditambahkan ke {nop}: {', '.join(names)}.", names)
+
 master_pic_df = pd.DataFrame(columns=['Nama PIC', 'NOP'])
 file_master_name = "nama pic_2.xlsx"
 excluded_from_all = ['okta pradika', 'harminto', 'armadi', 'muhamad rayhan']
 master_notices = []
+team_members, team_version, team_problem = [], 0, None
 
 actual_master_file = None
 for f in os.listdir():
@@ -851,27 +981,46 @@ if actual_master_file:
             if 'nop' in str(col).lower():
                 nop_col = col
                 break
+        role_col = next((c for c in df_master_pic.columns if str(c).strip().lower() == 'role'), None)
         df_master_pic = df_master_pic.dropna(subset=[name_col])
-        master_pic_df['Nama PIC'] = df_master_pic[name_col].apply(normalize_name)
-        if nop_col is not None:
-            master_pic_df['NOP'] = df_master_pic[nop_col].apply(format_nop)
-        else:
-            master_pic_df['NOP'] = 'Tidak Terdeteksi'
-        master_pic_df = master_pic_df[~master_pic_df['Nama PIC'].str.lower().apply(lambda x: any(ex in x for ex in excluded_from_all))]
-        # PERBAIKAN: JANGAN DROP DUPLICATES!
-        # Biarkan 1 Nama PIC terdaftar di banyak NOP sehingga otomatis terpisah menjadi 2 baris
-        master_pic_df = master_pic_df.drop_duplicates(subset=['Nama PIC', 'NOP'])
+        seen = set()
+        for _, r in df_master_pic.iterrows():
+            nama = normalize_name(r[name_col])
+            nop = format_nop(r[nop_col]) if nop_col is not None else 'Tidak Terdeteksi'
+            role = str(r[role_col]).strip() if role_col is not None and pd.notna(r[role_col]) else ''
+            if (nama, nop) not in seen:
+                seen.add((nama, nop))
+                team_members.append(tim.member(nama, nop, role))
     except Exception as e:
         master_notices.append(("warn", f"Gagal memproses file <b>{esc(file_master_name)}</b>: {esc(e)}"))
 else:
     master_notices.append(("crit", f"File <b>{esc(file_master_name)}</b> tidak ditemukan di sistem."))
+
+# Daftar tim yang disimpan lewat menu Kelola Tim menggantikan Excel; Excel hanya daftar awal
+sb_url, sb_key = secret('SUPABASE_URL'), secret('SUPABASE_KEY')
+team_store = tim.Store(sb_url, sb_key) if sb_url and sb_key else None
+if team_store:
+    try:
+        last_team()['data'] = load_team(sb_url, sb_key)
+    except tim.StoreError as e:
+        team_problem = str(e)
+        used = "daftar tim terakhir yang terbaca" if last_team().get('data') else "daftar dari Excel, yang mungkin belum memuat perubahan terbaru"
+        master_notices.append(("crit", f"<b>Daftar tim tidak terbaca</b> karena {esc(team_problem)}. Dashboard memakai {used}."))
+    team_version, saved_members = last_team().get('data', (0, None))
+    if saved_members is not None:
+        team_members = saved_members
+
+# 1 nama boleh terdaftar di banyak NOP sehingga tampil sebagai baris terpisah
+master_pic_df = pd.DataFrame([(m['nama'], m['nop']) for m in team_members if m['aktif']], columns=['Nama PIC', 'NOP'])
+master_pic_df = master_pic_df[~master_pic_df['Nama PIC'].str.lower().apply(lambda x: any(ex in x for ex in excluded_from_all)).astype(bool)]
+resolve_name = tim.resolver(team_members)
 
 hero_slot = st.container()
 notice_slot = st.container()
 
 with st.sidebar:
     render('<div class="sb-title" style="margin-top:4px">Sumber Data</div><div class="sb-hint">Unggah semua export Tiara sekaligus (BPS, TS, FNA), langsung CSV asli tanpa diubah ke Excel. Jenis tiket dikenali dari kolom iWFM Ticket Number.</div>')
-    render(f'<div class="sb-ref">Referensi baku <b>{esc(file_master_name)}</b> aktif.</div>')
+    render(f'<div class="sb-ref">Daftar tim: <b>{"menu Kelola Tim" if team_version else esc(file_master_name)}</b>, {len(master_pic_df)} anggota aktif.</div>')
     files_tiara = st.file_uploader("1. Export Tiara (BPS, TS, FNA)", type=['csv', 'xlsx', 'xls'], accept_multiple_files=True)
     file_pms = st.file_uploader("2. PM Site", type=['csv', 'xlsx', 'xls'])
     file_pmg = st.file_uploader("3. PM Genset", type=['csv', 'xlsx', 'xls'])
@@ -961,6 +1110,18 @@ else:
     df_raw['Nama PIC'] = df_raw['Nama PIC'].apply(normalize_name)
     df_raw['Nama Asli Tarikan'] = df_raw['Nama PIC']  # Backup nama asli untuk fitur log
 
+# Nama lama dari menu Kelola Tim diganti ke nama terbaru sebelum pencocokan otomatis
+if not df_tiara.empty:
+    df_tiara['PIC'] = [n if pd.isna(n) else (resolve_name(n, nop) or n) for n, nop in zip(df_tiara['PIC'], df_tiara['NOP'])]
+if has_data:
+    ticket_nop = df_raw['NOP Tiket'].map(format_nop)
+    resolved = pd.Series([resolve_name(n, nop) for n, nop in zip(df_raw['Nama PIC'], ticket_nop)], index=df_raw.index, dtype='object')
+    # Orang nonaktif yang namanya masih dipakai orang lain di NOP berbeda: tiketnya jangan pindah ke orang itu
+    moved = resolved.isna() & df_raw['Nama PIC'].isin(master_pic_df['Nama PIC'])
+    df_raw['Nama PIC'] = resolved.fillna(df_raw['Nama PIC'])
+    df_raw = df_raw[~moved]
+retired = tim.retired_names(team_members)
+
 # === FITUR TRACKING & VALIDASI NAMA (AUTO-MAP & MANUAL OVERRIDE) ===
 tiara_pics = df_tiara[['PIC', 'NOP']].dropna().drop_duplicates() if not df_tiara.empty else pd.DataFrame(columns=['PIC', 'NOP'])
 if not master_pic_df.empty:
@@ -974,9 +1135,11 @@ if not master_pic_df.empty:
 
     mapping_data = []
     for un in unmatched_names:
-        if un in st.session_state['name_overrides']:
+        if st.session_state['name_overrides'].get(un) in valid_master_names:
             mapped = st.session_state['name_overrides'][un]
             status = "Manual Edit"
+        elif un in retired:
+            mapped, status = None, "Nonaktif"
         else:
             # Nama dari Tiara hanya dicocokkan ke master pada NOP tiketnya, agar tidak salah orang antar area
             candidates = valid_master_names
@@ -1050,13 +1213,16 @@ with notice_slot:
         note(kind, text)
 
 # --- TABS LAYOUT TERBARU (TAB 6 DITAMBAHKAN UNTUK INSPEKSI TOWER) ---
-tab1, tab_ctrl, tab2, tab3, tab4, tab5, tab6 = st.tabs(["Analisa Rentang Waktu", "Kontrol Tiket Lapangan", "Matriks Performa Bulanan", "WA Broadcast", "Raw Data & Export", "Validasi Nama PIC", "Inspeksi Tower (Combat)"])
+tab1, tab_ctrl, tab2, tab3, tab4, tab5, tab_team, tab6 = st.tabs(["Analisa Rentang Waktu", "Kontrol Tiket Lapangan", "Matriks Performa Bulanan", "WA Broadcast", "Raw Data & Export", "Validasi Nama PIC", "Kelola Tim", "Inspeksi Tower (Combat)"])
 
 with tab_ctrl:
     if df_tiara.empty:
         note("info", "<b>Belum ada export Tiara.</b> Unggah file BPS, TS, dan FNA pada panel kiri untuk mengontrol pengambilan tiket.")
     else:
         render_control_tab(df_tiara, tiara_info, tiara_now, d_start, d_end, selected_nops, master_all_df, excluded_from_all)
+
+with tab_team:
+    render_team_tab(team_members, team_version, team_store, team_problem, excluded_from_all)
 
 matrix_display = pd.DataFrame()
 df_master = pd.DataFrame()
