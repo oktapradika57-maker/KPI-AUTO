@@ -244,7 +244,7 @@ def format_nop(x):
 @st.cache_data(show_spinner=False)
 def process_swfm_file(file_bytes):
     try:
-        df = pd.read_excel(io.BytesIO(file_bytes))
+        df = tiara.read_table(file_bytes, na_values=['-'])
         if df.empty: return pd.DataFrame()
         ticket = df.iloc[:, 1]
         site_id = df.iloc[:, 4]
@@ -274,7 +274,7 @@ def process_swfm_file(file_bytes):
 @st.cache_data(show_spinner=False)
 def process_pms_file(file_bytes):
     try:
-        df = pd.read_excel(io.BytesIO(file_bytes))
+        df = tiara.read_table(file_bytes, na_values=['-'])
         if df.empty: return pd.DataFrame()
         ticket = df['Ticket No'] if 'Ticket No' in df.columns else df.iloc[:, 4]
         site_id = df['Site'] if 'Site' in df.columns else df.iloc[:, 5]
@@ -303,7 +303,7 @@ def process_pms_file(file_bytes):
 @st.cache_data(show_spinner=False)
 def process_pmg_file(file_bytes):
     try:
-        df = pd.read_excel(io.BytesIO(file_bytes))
+        df = tiara.read_table(file_bytes, na_values=['-'])
         if df.empty: return pd.DataFrame()
         ticket = df['Ticket No'] if 'Ticket No' in df.columns else df.iloc[:, 4]
         site_id = df['Site'] if 'Site' in df.columns else df.iloc[:, 5]
@@ -332,7 +332,7 @@ def process_pmg_file(file_bytes):
 @st.cache_data(show_spinner=False)
 def process_fna_file(file_bytes):
     try:
-        df = pd.read_excel(io.BytesIO(file_bytes))
+        df = tiara.read_table(file_bytes, na_values=['-'])
         if df.empty: return pd.DataFrame()
         ticket = df['No ticket'] if 'No ticket' in df.columns else df.iloc[:, 0]
         site_id = df['Site'] if 'Site' in df.columns else df.iloc[:, 1]
@@ -870,16 +870,16 @@ hero_slot = st.container()
 notice_slot = st.container()
 
 with st.sidebar:
-    render('<div class="sb-title" style="margin-top:4px">Sumber Data</div><div class="sb-hint">Unggah semua export Tiara sekaligus (BPS, TS, FNA). Jenis tiket dikenali dari kolom iWFM Ticket Number.</div>')
+    render('<div class="sb-title" style="margin-top:4px">Sumber Data</div><div class="sb-hint">Unggah semua export Tiara sekaligus (BPS, TS, FNA), langsung CSV asli tanpa diubah ke Excel. Jenis tiket dikenali dari kolom iWFM Ticket Number.</div>')
     render(f'<div class="sb-ref">Referensi baku <b>{esc(file_master_name)}</b> aktif.</div>')
-    files_tiara = st.file_uploader("1. Export Tiara (BPS, TS, FNA)", type=['xlsx', 'csv'], accept_multiple_files=True)
-    file_pms = st.file_uploader("2. PM Site", type=['xlsx', 'xls'])
-    file_pmg = st.file_uploader("3. PM Genset", type=['xlsx', 'xls'])
-    file_combat = st.file_uploader("4. Data Site Combat/Tower (Inspeksi Khusus)", type=['xlsx', 'xls'])
+    files_tiara = st.file_uploader("1. Export Tiara (BPS, TS, FNA)", type=['csv', 'xlsx', 'xls'], accept_multiple_files=True)
+    file_pms = st.file_uploader("2. PM Site", type=['csv', 'xlsx', 'xls'])
+    file_pmg = st.file_uploader("3. PM Genset", type=['csv', 'xlsx', 'xls'])
+    file_combat = st.file_uploader("4. Data Site Combat/Tower (Inspeksi Khusus)", type=['csv', 'xlsx', 'xls'])
     with st.expander("Arsip sebelum Tiara (opsional)"):
         st.caption("Untuk bulan lama, atau untuk memulihkan nama PIC pada tiket lama yang di Tiara tercatat atas nama SWFM - System.")
-        file_swfm = st.file_uploader("Ticket SWFM lama (TS & BPS)", type=['xlsx', 'xls'])
-        file_fna = st.file_uploader("Export FNA lama", type=['xlsx', 'xls'])
+        file_swfm = st.file_uploader("Ticket SWFM lama (TS & BPS)", type=['csv', 'xlsx', 'xls'])
+        file_fna = st.file_uploader("Export FNA lama", type=['csv', 'xlsx', 'xls'])
     readiness_slot = st.container()
     render('<div class="sb-title">Rentang Waktu</div>')
     wib_now = datetime.now(WIB)
@@ -901,6 +901,9 @@ tiara_frames = []
 for f in files_tiara or []:
     try:
         tiara_frames.append(read_tiara_cached(f.getvalue(), f.name))
+        n_bad = tiara_frames[-1].attrs.get('baris_rusak', 0)
+        if n_bad:
+            master_notices.append(("warn", f"<b>{n_bad} baris</b> pada {esc(f.name)} dilewati karena jumlah kolomnya tidak sesuai."))
     except Exception as e:
         master_notices.append(("crit", f"File <b>{esc(f.name)}</b> tidak terbaca sebagai export Tiara: {esc(e)}"))
 
@@ -929,7 +932,9 @@ if file_swfm: src_frames['Arsip SWFM'] = swfm_old
 if file_fna: src_frames['Arsip FNA'] = process_fna_file(file_fna.getvalue())
 
 n_sources = sum(label in src_frames for label in SOURCE_LABELS)
-valid_frames = [d for d in src_frames.values() if d is not None and not d.empty]
+# Tanggal tiap sumber diseragamkan dulu; format campuran bisa membuat tanggal hilang saat digabung
+valid_frames = [d.assign(**{'Tanggal Utama': tiara.parse_times(d['Tanggal Utama'])[0]})
+                for d in src_frames.values() if d is not None and not d.empty]
 has_data = len(valid_frames) > 0
 
 with readiness_slot:
@@ -1378,9 +1383,12 @@ if not df_raw.empty or (not master_pic_df.empty and selected_nops):
         if file_combat is not None:
             try:
                 # Membaca data site combat
-                xls_c = pd.ExcelFile(file_combat)
-                sheet_to_use = 'Combat NOP Palangkaraya' if 'Combat NOP Palangkaraya' in xls_c.sheet_names else xls_c.sheet_names[0]
-                df_combat_raw = pd.read_excel(file_combat, sheet_name=sheet_to_use)
+                if file_combat.name.lower().endswith('.csv'):
+                    df_combat_raw = tiara.read_table(file_combat.getvalue())
+                else:
+                    xls_c = pd.ExcelFile(file_combat)
+                    sheet_to_use = 'Combat NOP Palangkaraya' if 'Combat NOP Palangkaraya' in xls_c.sheet_names else xls_c.sheet_names[0]
+                    df_combat_raw = pd.read_excel(file_combat, sheet_name=sheet_to_use)
                 
                 if 'siteid' in df_combat_raw.columns:
                     # Inisialisasi status kunjungan di session state jika belum ada

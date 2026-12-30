@@ -72,3 +72,20 @@ def test_excel_resaved_csv_day_first():
 def test_wrong_file_rejected():
     with pytest.raises(tiara.TiaraFormatError):
         tiara.read_tiara(b'No,Ticket\n1,TS-1\n', 'swfm.csv')
+
+
+@pytest.mark.parametrize('encode', [
+    lambda s: s.encode('utf-8'), lambda s: s.encode('utf-8-sig'), lambda s: s.encode('utf-16'),
+    lambda s: s.replace('\n', '\r\n').encode('cp1252'), lambda s: ('sep=,\n' + s).encode('utf-8')])
+def test_csv_variants(encode):
+    text = pd.DataFrame([{**BASE, 'Site Name': 'Café, A'}]).to_csv(index=False)
+    t = tiara.read_tiara(encode(text), 'TS.CSV')
+    assert t['Ticket ID'].tolist() == ['TS-20261229-00000001'] and t['Site Name'].tolist() == ['Café, A']
+
+
+def test_broken_csv_row_skipped_not_fatal():
+    text = pd.DataFrame([BASE, {**BASE, 'iWFM Ticket Number': 'TS-2'}]).to_csv(index=False)
+    lines = text.strip().split('\n')
+    lines.insert(2, lines[1] + ',lebih,lebih')
+    t = tiara.read_tiara('\n'.join(lines).encode(), 'x.csv')
+    assert len(t) == 2 and t.attrs['baris_rusak'] == 1

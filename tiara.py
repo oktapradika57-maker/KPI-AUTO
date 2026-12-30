@@ -4,6 +4,7 @@ Modul ini murni pandas (tanpa Streamlit) supaya mudah diuji.
 Acuan validasi adalah kolom "iWFM Ticket Number": awalan BPS- / TS- / FNA- menentukan
 jenis tiket. Nama file dan nomor TIARA TIDAK dipakai, karena tiket FNA bernomor TIARA "TSF...".
 """
+import csv
 import io
 import re
 from datetime import datetime
@@ -61,16 +62,35 @@ def is_system(name):
     return name.str.contains(r'\bsystem\b', case=False, regex=True).fillna(False).astype(bool)
 
 
-def _read(file_bytes, file_name):
-    if file_name.lower().endswith('.csv'):
+def read_table(file_bytes, **kw):
+    """Baca Excel atau CSV. Format dikenali dari isi file, bukan dari ekstensinya.
+
+    Baris CSV yang kolomnya berlebih dilewati; jumlahnya ada di df.attrs['baris_rusak'].
+    """
+    if file_bytes[:4] in (b'PK\x03\x04', b'\xd0\xcf\x11\xe0'):
+        return pd.read_excel(io.BytesIO(file_bytes), **kw)
+    if file_bytes[:2] in (b'\xff\xfe', b'\xfe\xff'):
+        text = file_bytes.decode('utf-16')
+    else:
         try:
             text = file_bytes.decode('utf-8-sig')
         except UnicodeDecodeError:
             text = file_bytes.decode('cp1252', errors='replace')
-        first = text.split('\n', 1)[0]
-        sep = max(',;\t', key=first.count)
-        return pd.read_csv(io.StringIO(text), sep=sep, dtype=str)
-    return pd.read_excel(io.BytesIO(file_bytes), dtype=str)
+    if text[:4].lower() == 'sep=':      # baris petunjuk pemisah dari Excel
+        text = text.split('\n', 1)[-1]
+    first = text.lstrip().split('\n', 1)[0]
+    sep = max(',;\t|', key=first.count)
+    rows = [r for r in csv.reader(io.StringIO(text, newline=''), delimiter=sep) if any(c.strip() for c in r)]
+    if not rows:
+        return pd.DataFrame()
+    n = len(rows[0])
+    good = [r[:n] + [''] * (n - len(r)) for r in rows if not any(c.strip() for c in r[n:])]
+    clean = io.StringIO()
+    csv.writer(clean).writerows(good)
+    clean.seek(0)
+    df = pd.read_csv(clean, low_memory=False, **kw)
+    df.attrs['baris_rusak'] = len(rows) - len(good)
+    return df
 
 
 def _snapshot(file_name, created):
@@ -86,7 +106,7 @@ def _snapshot(file_name, created):
 
 def read_tiara(file_bytes, file_name):
     """Baca satu export TIARA menjadi tabel baku, satu baris per baris export."""
-    raw = _read(file_bytes, file_name)
+    raw = read_table(file_bytes, dtype=str)
     lookup = {re.sub(r'\s+', ' ', str(c)).strip().lower(): c for c in raw.columns}
     missing = [c for c in REQUIRED if c.lower() not in lookup]
     if missing:
@@ -106,6 +126,7 @@ def read_tiara(file_bytes, file_name):
     df['Akun Sistem'] = is_system(df['PIC'])
     df['PIC'] = df['PIC'].mask(df['Akun Sistem'])
     df['Snapshot'] = _snapshot(file_name, df['Dibuat'])
+    df.attrs['baris_rusak'] = raw.attrs.get('baris_rusak', 0)
     return df
 
 
