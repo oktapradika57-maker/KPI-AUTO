@@ -11,6 +11,8 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+import tiara
+
 st.set_page_config(
     page_title="Productivity & KPI Tracker",
     page_icon="📊",
@@ -25,7 +27,9 @@ WIB = timezone(timedelta(hours=7))  # server cloud berjalan di UTC -> paksa WIB
 SOURCE_COLS = ['PMS', 'PMG', 'FNA', 'BPS', 'TS']
 CATEGORY_ORDER = ["Zero", "Very Poor", "Poor", "Good"]  # urutan keparahan (kritis -> aman)
 RAW_COLS = ['Source', 'Ticket ID', 'Site ID', 'Site Name', 'Nama PIC', 'Status',
-            'Take Over Date', 'Check In At', 'Tanggal Utama']
+            'Take Over Date', 'Check In At', 'Tanggal Utama', 'NOP Tiket']
+SOURCE_LABELS = ['BPS (Tiara)', 'TS (Tiara)', 'FNA (Tiara)', 'PM Site', 'PM Genset']
+N_SOURCES = len(SOURCE_LABELS)
 
 SOURCE_COLORS = {
     'PMS': '#1B3A6B', 'PMG': '#3F7CC4', 'FNA': '#159A8C', 'BPS': '#94A3B8', 'TS': '#C58B2A',
@@ -227,10 +231,20 @@ def get_productivity_category(ratio):
 def normalize_name(name):
     return str(name).strip().title()
 
+@st.cache_data(show_spinner="Membaca export Tiara...")
+def read_tiara_cached(file_bytes, file_name):
+    return tiara.read_tiara(file_bytes, file_name)
+
+def format_nop(x):
+    x = str(x).strip()
+    if x.lower() in ['nan', '', 'none', 'nat', '-', '<na>']: return 'Tidak Terdeteksi'
+    if not x.lower().startswith('nop'): return 'NOP ' + x.title()
+    return 'NOP ' + x[4:].strip().title()
+
 @st.cache_data(show_spinner=False)
 def process_swfm_file(file_bytes):
     try:
-        df = pd.read_excel(io.BytesIO(file_bytes))
+        df = tiara.read_table(file_bytes, na_values=['-'])
         if df.empty: return pd.DataFrame()
         ticket = df.iloc[:, 1]
         site_id = df.iloc[:, 4]
@@ -260,7 +274,7 @@ def process_swfm_file(file_bytes):
 @st.cache_data(show_spinner=False)
 def process_pms_file(file_bytes):
     try:
-        df = pd.read_excel(io.BytesIO(file_bytes))
+        df = tiara.read_table(file_bytes, na_values=['-'])
         if df.empty: return pd.DataFrame()
         ticket = df['Ticket No'] if 'Ticket No' in df.columns else df.iloc[:, 4]
         site_id = df['Site'] if 'Site' in df.columns else df.iloc[:, 5]
@@ -289,7 +303,7 @@ def process_pms_file(file_bytes):
 @st.cache_data(show_spinner=False)
 def process_pmg_file(file_bytes):
     try:
-        df = pd.read_excel(io.BytesIO(file_bytes))
+        df = tiara.read_table(file_bytes, na_values=['-'])
         if df.empty: return pd.DataFrame()
         ticket = df['Ticket No'] if 'Ticket No' in df.columns else df.iloc[:, 4]
         site_id = df['Site'] if 'Site' in df.columns else df.iloc[:, 5]
@@ -318,7 +332,7 @@ def process_pmg_file(file_bytes):
 @st.cache_data(show_spinner=False)
 def process_fna_file(file_bytes):
     try:
-        df = pd.read_excel(io.BytesIO(file_bytes))
+        df = tiara.read_table(file_bytes, na_values=['-'])
         if df.empty: return pd.DataFrame()
         ticket = df['No ticket'] if 'No ticket' in df.columns else df.iloc[:, 0]
         site_id = df['Site'] if 'Site' in df.columns else df.iloc[:, 1]
@@ -367,13 +381,13 @@ def render_hero(period_txt, target_days, area_txt, n_sources):
     <div class="hero">
       <div>
         <div class="hero-title">Master Productivity &amp; KPI Tracker</div>
-        <div class="hero-sub">Monitoring produktivitas PIC lintas sumber tiket SWFM, PM Site, PM Genset, dan FNA.</div>
+        <div class="hero-sub">Monitoring produktivitas PIC lintas sumber tiket Tiara (BPS, TS, FNA), PM Site, dan PM Genset.</div>
       </div>
       <div class="hero-meta">
         <div><span>Periode</span><b>{esc(period_txt)}</b></div>
         <div><span>Target evaluasi</span><b>{target_days} hari</b></div>
         <div><span>Area</span><b>{esc(area_txt)}</b></div>
-        <div><span>Sumber data</span><b>{n_sources} dari 4 file</b></div>
+        <div><span>Sumber data</span><b>{n_sources} dari {N_SOURCES}</b></div>
       </div>
     </div>
     ''')
@@ -514,8 +528,8 @@ def wa_section_blocks(df_cat, cat, opts, target_days, lead_divider=False):
             add(wa_entry(idx, row, cat, opts, target_days))
     return blocks
 
-def wa_paginate(header, blocks, footer=WA_FOOTER, max_chars=WA_MAX_CHARS):
-    cont = "📊 *DAILY PRODUCTIVITY REPORT* (lanjutan)\n" + WA_LINE + "\n\n"
+def wa_paginate(header, blocks, footer=WA_FOOTER, max_chars=WA_MAX_CHARS, title="📊 *DAILY PRODUCTIVITY REPORT*"):
+    cont = f"{title} (lanjutan)\n" + WA_LINE + "\n\n"
     pages, cur, has_body = [], header, False
     for b in blocks:
         if has_body and len(cur) + len(b) > max_chars:
@@ -600,8 +614,8 @@ def render_wa_tab(broadcast_all, has_data, n_sources, nops_display, d_start, d_e
     if not has_data:
         note("warn", "<b>Belum ada data sumber.</b>")
         return
-    if n_sources < 4:
-        note("warn", f"<b>Data belum lengkap ({n_sources} dari 4 sumber).</b>")
+    if n_sources < N_SOURCES:
+        note("warn", f"<b>Data belum lengkap ({n_sources} dari {N_SOURCES} sumber).</b>")
     if broadcast_all.empty:
         note("info", "Tidak ada PIC yang dapat ditampilkan pada area terpilih.")
         return
@@ -677,6 +691,142 @@ def build_excel(sheets):
             if n: ws.autofilter(0, 0, n, len(df.columns) - 1)
     return out.getvalue()
 
+CTRL_CELL = {
+    tiara.SLA_LATE: 'Zero', tiara.SLA_SOON: 'Very Poor', tiara.SLA_OK: 'Good',
+    'Kritis': 'Zero', 'Perlu dibina': 'Poor', 'Disiplin': 'Good', 'Belum ambil tiket': 'Zero',
+}
+
+def ctrl_cell_style(val):
+    return cat_cell_style(CTRL_CELL.get(val)) if isinstance(val, str) else ''
+
+def build_wa_queue(q, now, max_items):
+    """Pesan pengingat: tiket belum diambil per grup, tiket yang sudah diambil per PIC."""
+    title = "🛠️ *KONTROL PENGAMBILAN TIKET*"
+    header = f"{title}\n⏰ *Posisi data:* {now:%d %b %Y - %H:%M} WIB\n🎫 *Perlu tindakan:* {len(q)} tiket\n{WA_LINE}\n\n"
+    ask = {
+        tiara.ACT_TAKE: "🚨 *BELUM DIAMBIL*\n_Mohon segera take over di aplikasi._",
+        tiara.ACT_CHECKIN: "📍 *SUDAH TAKE OVER, BELUM CHECK-IN*\n_Mohon menuju site dan check-in saat tiba. Tanpa check-in tiket tidak dihitung KPI._",
+        tiara.ACT_SUBMIT: "📤 *SUDAH CHECK-IN, BELUM SUBMIT*\n_Mohon lengkapi dan submit tiket._",
+        tiara.ACT_CLOSE: "🔁 *SITE SUDAH UP, TIKET MASIH TERBUKA*\n_Mohon tiket dirapikan atau ditutup._",
+    }
+    shown, blocks = q.head(max_items), []
+    for act in tiara.ACTIONS:
+        part = shown[shown['Tindakan'] == act]
+        if part.empty: continue
+        pending = f"{ask[act]}\n\n"
+        owner = part['PIC'].map(lambda n: "@" + str(n).replace(' ', ''), na_action='ignore').astype(object)
+        group = part['Grup'].fillna('Tanpa grup').str.replace('FME-TRIPLEE:', '', regex=False)
+        owner = owner.where(part['PIC'].notna(), group)
+        for who, g in part.groupby(owner, sort=False):
+            pending += f"👤 *{who}* ({len(g)} tiket)\n"
+            for _, r in g.iterrows():
+                sla = "tanpa SLA"
+                if pd.notna(r['Sisa SLA (jam)']):
+                    h = r['Sisa SLA (jam)']
+                    sla = f"🔴 lewat SLA {abs(h):.0f} jam" if h < 0 else f"sisa SLA {h:.1f} jam"
+                blocks.append(pending + f"• {r['Ticket ID']} | {r['Site ID']} {r['Site Name']} | {sla}\n")
+                pending = ""
+            pending = "\n"
+    if len(q) > len(shown):
+        blocks.append(f"\n_dan {len(q) - len(shown)} tiket lainnya, lihat dashboard._\n")
+    return wa_paginate(header, blocks, title=title)
+
+def render_control_tab(tickets, info, now, d_start, d_end, nops, master_df, excluded):
+    section_title("Kontrol Pengambilan Tiket Lapangan",
+                  f"Alur: tiket dibuat, take over, check-in, submit. Posisi data export {now:%d %b %Y %H:%M} WIB.")
+    c1, c2, c3 = st.columns([1.2, 2, 1.2])
+    srcs = c1.multiselect("Jenis tiket", tiara.TIARA_SOURCES, default=tiara.TIARA_SOURCES, key="ctrl_src")
+    groups = c2.multiselect("Grup / cluster", sorted(tickets['Grup'].dropna().unique()), key="ctrl_grp",
+                            placeholder="Semua grup")
+    fast = c3.number_input("Batas submit terlalu cepat (menit)", 0.0, 60.0, 2.0, 1.0, key="ctrl_fast",
+                           help="Submit secepat ini setelah check-in ditandai, karena check-in kemungkinan baru dilakukan saat akan submit.")
+
+    t = tiara.add_control(tickets, now, fast)
+    rules = t.attrs['aturan']
+    if nops: t = t[t['NOP'].isin(nops)]
+    if srcs: t = t[t['Source'].isin(srcs)]
+    if groups: t = t[t['Grup'].isin(groups)]
+    created = t['Dibuat']
+    in_period = (created >= pd.Timestamp(d_start)) & (created < pd.Timestamp(d_end) + pd.Timedelta(days=1))
+    # Tiket terbuka dari sebelum periode tetap tampil supaya tidak ada yang tercecer
+    queue = tiara.action_queue(t[in_period | (created < pd.Timestamp(d_start))])
+    t = t[in_period]
+    if t.empty and queue.empty:
+        note("info", "Tidak ada tiket Tiara pada filter dan periode ini.")
+        return
+
+    active = t[t['Status'].str.lower() != 'cancelled']
+    n_taken = int(active['Diambil'].sum())
+    n_checked = int((active['Diambil'] & active['Check In'].notna()).sum())
+    todo = queue[queue['Tindakan'] != tiara.ACT_CLOSE]
+    n_late = int((todo['Prioritas'] == tiara.SLA_LATE).sum())
+    kpi_strip([
+        ("Tiket Tiara", f"{len(active):,}", f"Di luar {len(t) - len(active):,} tiket cancelled"),
+        ("Take over oleh lapangan", f"{n_taken:,}", f"{(n_taken / len(active) * 100 if len(active) else 0):.1f}% dari tiket"),
+        ("Lanjut check-in", f"{n_checked:,}", f"{(n_checked / n_taken * 100 if n_taken else 0):.0f}% dari yang diambil"),
+        ("Perlu tindakan sekarang", f"{len(todo):,}", f"{n_late:,} sudah lewat SLA"),
+    ])
+    n_sys = int((t['Check In'].notna() & t['PIC'].isna()).sum())
+    if n_sys:
+        note("warn", f"<b>{n_sys} check-in tidak punya nama PIC</b> karena Tiara mencatatnya atas nama akun sistem, sehingga belum "
+                     "masuk KPI siapa pun. Unggah file SWFM lama di panel kiri (Arsip sebelum Tiara) untuk memulihkan namanya.")
+
+    v_queue, v_pic, v_group, v_find, v_wa = st.tabs(
+        [f"Antrean tindakan ({len(queue)})", "Disiplin PIC", "Per grup", "Temuan", "Pengingat WA"])
+
+    with v_queue:
+        f1, f2 = st.columns(2)
+        acts = f1.multiselect("Tindakan", tiara.ACTIONS, default=tiara.ACTIONS[:3], key="ctrl_act")
+        slas = f2.multiselect("Prioritas SLA", tiara.SLA_ORDER, default=tiara.SLA_ORDER, key="ctrl_sla")
+        q = queue[queue['Tindakan'].isin(acts) & queue['Prioritas'].isin(slas)]
+        cols = ['Prioritas', 'Tindakan', 'Ticket ID', 'Site ID', 'Site Name', 'Kelas Site', 'PIC', 'Grup', 'Status',
+                'Dibuat', 'Take Over', 'Batas SLA', 'Sisa SLA (jam)', 'Umur (jam)']
+        if q.empty: note("ok", "Tidak ada tiket yang menunggu tindakan pada filter ini.")
+        else: show_df(style_cells(q[cols].style.format({'Sisa SLA (jam)': '{:.1f}', 'Umur (jam)': '{:.1f}'}, na_rep='-'),
+                                  ctrl_cell_style, subset=['Prioritas']), hide_index=True)
+
+    with v_pic:
+        roster = master_df[master_df['NOP'].isin(t['NOP'].unique())]['Nama PIC'] if not groups else []
+        pics = tiara.pic_discipline(t, roster)
+        pics = pics[~pics['Nama PIC'].str.lower().apply(lambda x: any(ex in x for ex in excluded)).astype(bool)]
+        pics['Terdaftar di Master'] = pics['Nama PIC'].isin(master_df['Nama PIC']).map({True: 'Ya', False: 'Tidak'})
+        note("info", "Penilaian dari persentase check-in terhadap take over: <b>Disiplin</b> ≥ 80%, <b>Perlu dibina</b> 50-79%, "
+                     "<b>Kritis</b> &lt; 50%. Respon adalah waktu sejak tiket dibuat sampai take over.")
+        pics = pics.sort_values(['Take Over', '% Check In'], ascending=[False, True])
+        fmt_p = {'% Check In': '{:.0f}%', 'Respon Median (menit)': '{:.0f}', 'TO ke Check In Median (jam)': '{:.1f}'}
+        show_df(style_cells(pics.style.format(fmt_p, na_rep='-'), ctrl_cell_style, subset=['Penilaian']), hide_index=True)
+
+    with v_group:
+        grp = tiara.group_summary(t)
+        st.caption("Tiket yang belum diambil belum punya PIC, jadi penanggung jawabnya adalah grup.")
+        show_df(grp.style.format({'% Diambil': '{:.1f}%'}), hide_index=True)
+
+    with v_find:
+        finds = t[t['Temuan'] != '']
+        summary = pd.DataFrame({'Temuan': rules, 'Jumlah Tiket': [int(finds['Temuan'].str.contains(r, regex=False).sum()) for r in rules]})
+        show_df(summary, hide_index=True)
+        pick = st.selectbox("Lihat rincian", ["Semua temuan"] + rules, key="ctrl_find")
+        if pick != "Semua temuan": finds = finds[finds['Temuan'].str.contains(pick, regex=False)]
+        show_df(finds[['Temuan', 'Ticket ID', 'Site ID', 'Site Name', 'PIC', 'Status', 'Dibuat', 'Take Over', 'Check In',
+                       'Submit', 'Site Up', 'Check In ke Submit (menit)']], hide_index=True)
+        st.caption(f"Kualitas file: {info['baris']:,} baris dibaca, {info['terulang']:,} baris terulang antar file, "
+                   f"{info['duplikat']:,} baris dengan nomor iWFM ganda digabung, {info['tidak_valid']:,} baris ditolak karena nomor iWFM kosong atau tidak dikenal.")
+
+    with v_wa:
+        w1, w2, w3 = st.columns(3)
+        wa_acts = w1.multiselect("Isi pesan", tiara.ACTIONS, default=tiara.ACTIONS[:3], key="ctrl_wa_act")
+        wa_days = w2.number_input("Hanya tiket berumur maksimal (hari)", 1, 365, 7, key="ctrl_wa_days")
+        wa_max = w3.number_input("Maksimal tiket dalam pesan", 5, 200, 30, key="ctrl_wa_max")
+        wq = queue[queue['Tindakan'].isin(wa_acts) & (queue['Umur (jam)'] <= wa_days * 24)]
+        if wq.empty: note("ok", "Tidak ada tiket yang perlu diingatkan pada pilihan ini.")
+        else: render_wa_pages(build_wa_queue(wq, now, int(wa_max)), "wa_ctrl", "WA_Kontrol_Tiket")
+
+    st.download_button("Download Kontrol Tiket (.xlsx)", key="ctrl_xlsx",
+                       data=build_excel([("Antrean Tindakan", queue[cols + ['Temuan']], False), ("Disiplin PIC", pics, False),
+                                         ("Per Grup", grp, False), ("Temuan", t[t['Temuan'] != ''][['Temuan'] + cols[2:12] + ['Check In', 'Submit']], False)]),
+                       file_name=f"Kontrol_Tiket_{now:%Y%m%d_%H%M}.xlsx",
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
 master_pic_df = pd.DataFrame(columns=['Nama PIC', 'NOP'])
 file_master_name = "nama pic_2.xlsx"
 excluded_from_all = ['okta pradika', 'harminto', 'armadi', 'muhamad rayhan']
@@ -704,11 +854,6 @@ if actual_master_file:
         df_master_pic = df_master_pic.dropna(subset=[name_col])
         master_pic_df['Nama PIC'] = df_master_pic[name_col].apply(normalize_name)
         if nop_col is not None:
-            def format_nop(x):
-                x = str(x).strip()
-                if x.lower() in ['nan', '', 'none', 'nat']: return 'Tidak Terdeteksi'
-                if not x.lower().startswith('nop'): return 'NOP ' + x.title()
-                return 'NOP ' + x[4:].strip().title()
             master_pic_df['NOP'] = df_master_pic[nop_col].apply(format_nop)
         else:
             master_pic_df['NOP'] = 'Tidak Terdeteksi'
@@ -725,13 +870,16 @@ hero_slot = st.container()
 notice_slot = st.container()
 
 with st.sidebar:
-    render('<div class="sb-title" style="margin-top:4px">Sumber Data</div><div class="sb-hint">Unggah 4 file utama format Excel.</div>')
+    render('<div class="sb-title" style="margin-top:4px">Sumber Data</div><div class="sb-hint">Unggah semua export Tiara sekaligus (BPS, TS, FNA), langsung CSV asli tanpa diubah ke Excel. Jenis tiket dikenali dari kolom iWFM Ticket Number.</div>')
     render(f'<div class="sb-ref">Referensi baku <b>{esc(file_master_name)}</b> aktif.</div>')
-    file_swfm = st.file_uploader("1. Ticket_SWFM (TS & BPS)", type=['xlsx', 'xls'])
-    file_pms = st.file_uploader("2. PM Site", type=['xlsx', 'xls'])
-    file_pmg = st.file_uploader("3. PM Genset", type=['xlsx', 'xls'])
-    file_fna = st.file_uploader("4. Export List Ticket Field Operation (FNA)", type=['xlsx', 'xls'])
-    file_combat = st.file_uploader("5. Data Site Combat/Tower (Inspeksi Khusus)", type=['xlsx', 'xls'])
+    files_tiara = st.file_uploader("1. Export Tiara (BPS, TS, FNA)", type=['csv', 'xlsx', 'xls'], accept_multiple_files=True)
+    file_pms = st.file_uploader("2. PM Site", type=['csv', 'xlsx', 'xls'])
+    file_pmg = st.file_uploader("3. PM Genset", type=['csv', 'xlsx', 'xls'])
+    file_combat = st.file_uploader("4. Data Site Combat/Tower (Inspeksi Khusus)", type=['csv', 'xlsx', 'xls'])
+    with st.expander("Arsip sebelum Tiara (opsional)"):
+        st.caption("Untuk bulan lama, atau untuk memulihkan nama PIC pada tiket lama yang di Tiara tercatat atas nama SWFM - System.")
+        file_swfm = st.file_uploader("Ticket SWFM lama (TS & BPS)", type=['csv', 'xlsx', 'xls'])
+        file_fna = st.file_uploader("Export FNA lama", type=['csv', 'xlsx', 'xls'])
     readiness_slot = st.container()
     render('<div class="sb-title">Rentang Waktu</div>')
     wib_now = datetime.now(WIB)
@@ -749,21 +897,51 @@ with st.sidebar:
         st.warning("Pilih tanggal akhir.")
     render(f'<div class="tgt">Target hari evaluasi: <b>{target_days} hari</b><br>Rasio aman ≥ 1.0 berarti minimal {target_days} tiket per PIC.</div>')
 
+tiara_frames = []
+for f in files_tiara or []:
+    try:
+        tiara_frames.append(read_tiara_cached(f.getvalue(), f.name))
+        n_bad = tiara_frames[-1].attrs.get('baris_rusak', 0)
+        if n_bad:
+            master_notices.append(("warn", f"<b>{n_bad} baris</b> pada {esc(f.name)} dilewati karena jumlah kolomnya tidak sesuai."))
+    except Exception as e:
+        master_notices.append(("crit", f"File <b>{esc(f.name)}</b> tidak terbaca sebagai export Tiara: {esc(e)}"))
+
+swfm_old = process_swfm_file(file_swfm.getvalue()) if file_swfm else pd.DataFrame()
+df_tiara, tiara_info, tiara_now = pd.DataFrame(), {}, None
+if tiara_frames:
+    df_tiara, tiara_info = tiara.combine(tiara_frames)
+    tiara_now = max(f['Snapshot'].max() for f in tiara_frames)
+    df_tiara['NOP'] = df_tiara['NOP'].apply(format_nop)
+    if not swfm_old.empty:
+        # Tiket lama yang di Tiara atas nama akun sistem: ambil nama PIC dari arsip SWFM bernomor tiket sama
+        old_pic = swfm_old.dropna(subset=['Nama PIC']).assign(k=lambda d: d['Ticket ID'].astype(str).str.strip().str.upper())
+        old_pic = old_pic.drop_duplicates('k').set_index('k')['Nama PIC']
+        df_tiara['PIC'] = df_tiara['PIC'].fillna(df_tiara['Ticket ID'].map(old_pic))
+    df_tiara['PIC'] = df_tiara['PIC'].map(normalize_name, na_action='ignore')
+
 src_frames = {}
-if file_swfm: src_frames['Ticket SWFM (TS & BPS)'] = process_swfm_file(file_swfm.getvalue())
+if not df_tiara.empty:
+    kpi_tiara = tiara.kpi_rows(df_tiara)
+    for src in tiara.TIARA_SOURCES:
+        if (df_tiara['Source'] == src).any():
+            src_frames[f'{src} (Tiara)'] = kpi_tiara[kpi_tiara['Source'] == src]
 if file_pms: src_frames['PM Site'] = process_pms_file(file_pms.getvalue())
 if file_pmg: src_frames['PM Genset'] = process_pmg_file(file_pmg.getvalue())
-if file_fna: src_frames['Export List Ticket (FNA)'] = process_fna_file(file_fna.getvalue())
+if file_swfm: src_frames['Arsip SWFM'] = swfm_old
+if file_fna: src_frames['Arsip FNA'] = process_fna_file(file_fna.getvalue())
 
-n_sources = len(src_frames)
-valid_frames = [d for d in src_frames.values() if d is not None and not d.empty]
+n_sources = sum(label in src_frames for label in SOURCE_LABELS)
+# Tanggal tiap sumber diseragamkan dulu; format campuran bisa membuat tanggal hilang saat digabung
+valid_frames = [d.assign(**{'Tanggal Utama': tiara.parse_times(d['Tanggal Utama'])[0]})
+                for d in src_frames.values() if d is not None and not d.empty]
 has_data = len(valid_frames) > 0
 
 with readiness_slot:
     rows = ""
-    for label in ['Ticket SWFM (TS & BPS)', 'PM Site', 'PM Genset', 'Export List Ticket (FNA)']:
+    for label in SOURCE_LABELS + [k for k in src_frames if k not in SOURCE_LABELS]:
         d = src_frames.get(label)
-        if d is None: rows += f'<div class="rd"><i></i><span>{label}</span><em>Belum diunggah</em></div>'
+        if d is None: rows += f'<div class="rd"><i></i><span>{label}</span><em>Belum ada</em></div>'
         elif d.empty: rows += f'<div class="rd"><i class="warn"></i><span>{label}</span><em>0 baris valid</em></div>'
         else: rows += f'<div class="rd"><i class="on"></i><span>{label}</span><em>{len(d):,} baris valid</em></div>'
     render(f'<div class="sb-title">Kesiapan Data</div>{rows}')
@@ -773,58 +951,71 @@ if not has_data:
     df_raw['Tanggal Utama'] = pd.to_datetime(df_raw['Tanggal Utama'], errors='coerce')
 else:
     df_raw = pd.concat(valid_frames, ignore_index=True)
+    if 'NOP Tiket' not in df_raw.columns: df_raw['NOP Tiket'] = None
+    # Tiket yang sama di Tiara dan arsip lama dihitung sekali; baris Tiara didahulukan
+    is_wfm = df_raw['Source'].isin(tiara.TIARA_SOURCES)
+    ticket_key = df_raw['Ticket ID'].astype(str).str.strip().str.upper()
+    df_raw = df_raw[~(is_wfm & ticket_key.where(is_wfm).duplicated())]
     df_raw['Tanggal Utama'] = pd.to_datetime(df_raw['Tanggal Utama'], errors='coerce')
     df_raw = df_raw.dropna(subset=['Nama PIC'])
     df_raw['Nama PIC'] = df_raw['Nama PIC'].apply(normalize_name)
     df_raw['Nama Asli Tarikan'] = df_raw['Nama PIC']  # Backup nama asli untuk fitur log
 
-    # === FITUR TRACKING & VALIDASI NAMA (AUTO-MAP & MANUAL OVERRIDE) ===
-    if not master_pic_df.empty:
-        valid_master_names = master_pic_df['Nama PIC'].tolist()
-        raw_names_unique = df_raw['Nama PIC'].unique()
-        
-        unmatched_names = [n for n in raw_names_unique if n not in valid_master_names]
-        
-        if 'name_overrides' not in st.session_state:
-            st.session_state['name_overrides'] = {}
-            
-        mapping_data = []
-        for un in unmatched_names:
-            if un in st.session_state['name_overrides']:
-                mapped = st.session_state['name_overrides'][un]
-                status = "Manual Edit"
-            else:
-                matches = difflib.get_close_matches(un, valid_master_names, n=1, cutoff=0.7)
-                mapped = matches[0] if matches else None
-                if not mapped:
-                    un_first = un.split()[0].lower()
-                    for vmn in valid_master_names:
-                        if vmn.split()[0].lower() == un_first:
-                            mapped = vmn
-                            break
-                status = "Auto-Mapped" if mapped else "Unmapped"
-            
-            mapping_data.append({
-                "Nama Tarikan (Asli)": un,
-                "Nama di Master Data": mapped if mapped else None,
-                "Status": status
-            })
-            
-        st.session_state['mapping_df'] = pd.DataFrame(mapping_data)
-        
-        apply_map = {}
-        if mapping_data:
-            for row in mapping_data:
-                if row['Nama di Master Data']:
-                    apply_map[row['Nama Tarikan (Asli)']] = row['Nama di Master Data']
-                    
-        if apply_map:
-            df_raw['Nama PIC'] = df_raw['Nama PIC'].replace(apply_map)
+# === FITUR TRACKING & VALIDASI NAMA (AUTO-MAP & MANUAL OVERRIDE) ===
+tiara_pics = df_tiara[['PIC', 'NOP']].dropna().drop_duplicates() if not df_tiara.empty else pd.DataFrame(columns=['PIC', 'NOP'])
+if not master_pic_df.empty:
+    valid_master_names = master_pic_df['Nama PIC'].tolist()
+    tiara_nops = tiara_pics.groupby('PIC')['NOP'].agg(set).to_dict()
+    raw_names_unique = list(dict.fromkeys(df_raw['Nama PIC'].tolist() + list(tiara_nops)))
+    unmatched_names = [n for n in raw_names_unique if n not in valid_master_names]
 
+    if 'name_overrides' not in st.session_state:
+        st.session_state['name_overrides'] = {}
+
+    mapping_data = []
+    for un in unmatched_names:
+        if un in st.session_state['name_overrides']:
+            mapped = st.session_state['name_overrides'][un]
+            status = "Manual Edit"
+        else:
+            # Nama dari Tiara hanya dicocokkan ke master pada NOP tiketnya, agar tidak salah orang antar area
+            candidates = valid_master_names
+            if un in tiara_nops:
+                candidates = master_pic_df.loc[master_pic_df['NOP'].isin(tiara_nops[un]), 'Nama PIC'].tolist()
+            matches = difflib.get_close_matches(un, candidates, n=1, cutoff=0.7)
+            mapped = matches[0] if matches else None
+            if not mapped and un.split() and un not in tiara_nops:
+                un_first = un.split()[0].lower()
+                for vmn in valid_master_names:
+                    if vmn.split()[0].lower() == un_first:
+                        mapped = vmn
+                        break
+            status = "Auto-Mapped" if mapped else "Unmapped"
+
+        mapping_data.append({
+            "Nama Tarikan (Asli)": un,
+            "Nama di Master Data": mapped if mapped else None,
+            "Status": status
+        })
+
+    st.session_state['mapping_df'] = pd.DataFrame(mapping_data)
+    apply_map = {r['Nama Tarikan (Asli)']: r['Nama di Master Data'] for r in mapping_data if r['Nama di Master Data']}
+    if apply_map:
+        df_raw['Nama PIC'] = df_raw['Nama PIC'].replace(apply_map)
+        if not df_tiara.empty:
+            df_tiara['PIC'] = df_tiara['PIC'].replace(apply_map)
+
+    if has_data:
+        df_raw['_row'] = range(len(df_raw))
         df_raw = pd.merge(df_raw, master_pic_df[['Nama PIC', 'NOP']], on='Nama PIC', how='inner')
-    else:
-        df_raw['NOP'] = 'Tidak Terdeteksi'
+        # Nama yang terdaftar di >1 NOP: pakai NOP tiketnya bila diketahui, supaya tiket tidak terhitung ganda
+        same_nop = df_raw['NOP'] == df_raw['NOP Tiket']
+        has_same = same_nop.groupby(df_raw['_row']).transform('any').astype(bool)
+        df_raw = df_raw[same_nop | ~has_same].drop(columns='_row').reset_index(drop=True)
+elif has_data:
+    df_raw['NOP'] = 'Tidak Terdeteksi'
 
+master_all_df = master_pic_df.copy()
 selected_nops = []
 available_nops = []
 if not master_pic_df.empty:
@@ -843,7 +1034,8 @@ if not master_pic_df.empty:
             mask_master = master_pic_df['NOP'].apply(lambda x: any(n in x for n in selected_nops))
             master_pic_df = master_pic_df[mask_master]
             
-            mask_raw = df_raw['NOP'].apply(lambda x: any(n in x for n in selected_nops))
+            # astype(bool): tanpa data, hasil apply bertipe object dan pandas menganggapnya nama kolom
+            mask_raw = df_raw['NOP'].apply(lambda x: any(n in x for n in selected_nops)).astype(bool)
             df_raw = df_raw[mask_raw]
         render('<div class="sb-title">Filter Kategori</div>')
         kategori_options = ["Good", "Poor", "Very Poor", "Zero"]
@@ -858,7 +1050,13 @@ with notice_slot:
         note(kind, text)
 
 # --- TABS LAYOUT TERBARU (TAB 6 DITAMBAHKAN UNTUK INSPEKSI TOWER) ---
-tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(["Analisa Rentang Waktu", "Matriks Performa Bulanan", "WA Broadcast", "Raw Data & Export", "Validasi Nama PIC", "Inspeksi Tower (Combat)"])
+tab1, tab_ctrl, tab2, tab3, tab4, tab5, tab6 = st.tabs(["Analisa Rentang Waktu", "Kontrol Tiket Lapangan", "Matriks Performa Bulanan", "WA Broadcast", "Raw Data & Export", "Validasi Nama PIC", "Inspeksi Tower (Combat)"])
+
+with tab_ctrl:
+    if df_tiara.empty:
+        note("info", "<b>Belum ada export Tiara.</b> Unggah file BPS, TS, dan FNA pada panel kiri untuk mengontrol pengambilan tiket.")
+    else:
+        render_control_tab(df_tiara, tiara_info, tiara_now, d_start, d_end, selected_nops, master_all_df, excluded_from_all)
 
 matrix_display = pd.DataFrame()
 df_master = pd.DataFrame()
@@ -902,7 +1100,7 @@ if not df_raw.empty or (not master_pic_df.empty and selected_nops):
 
     with tab1:
         if not has_data: note("warn", "<b>Belum ada data sumber.</b>")
-        elif n_sources < 4: note("warn", f"<b>Data belum lengkap ({n_sources} dari 4 sumber).</b>")
+        elif n_sources < N_SOURCES: note("warn", f"<b>Data belum lengkap ({n_sources} dari {N_SOURCES} sumber).</b>")
 
         total_pic = len(breakdown)
         total_tiket = int(breakdown['Total Tiket'].sum())
@@ -1050,7 +1248,7 @@ if not df_raw.empty or (not master_pic_df.empty and selected_nops):
             available_months = sorted(matrix_pivot.columns)
 
             if not master_pic_df.empty:
-                missing_matrix = [p for p in master_pic_df['Nama PIC'] if p not in matrix_pivot.index]
+                missing_matrix = [p for p in master_pic_df['Nama PIC'].unique() if p not in matrix_pivot.index]
                 if missing_matrix:
                     matrix_pivot = pd.concat([matrix_pivot, pd.DataFrame(0.0, index=missing_matrix, columns=matrix_pivot.columns)])
             matrix_pivot.index.name = 'Nama PIC'
@@ -1185,9 +1383,12 @@ if not df_raw.empty or (not master_pic_df.empty and selected_nops):
         if file_combat is not None:
             try:
                 # Membaca data site combat
-                xls_c = pd.ExcelFile(file_combat)
-                sheet_to_use = 'Combat NOP Palangkaraya' if 'Combat NOP Palangkaraya' in xls_c.sheet_names else xls_c.sheet_names[0]
-                df_combat_raw = pd.read_excel(file_combat, sheet_name=sheet_to_use)
+                if file_combat.name.lower().endswith('.csv'):
+                    df_combat_raw = tiara.read_table(file_combat.getvalue())
+                else:
+                    xls_c = pd.ExcelFile(file_combat)
+                    sheet_to_use = 'Combat NOP Palangkaraya' if 'Combat NOP Palangkaraya' in xls_c.sheet_names else xls_c.sheet_names[0]
+                    df_combat_raw = pd.read_excel(file_combat, sheet_name=sheet_to_use)
                 
                 if 'siteid' in df_combat_raw.columns:
                     # Inisialisasi status kunjungan di session state jika belum ada
@@ -1261,7 +1462,7 @@ if not df_raw.empty or (not master_pic_df.empty and selected_nops):
             except Exception as e:
                 st.error(f"Gagal membaca file combat: {e}")
         else:
-            note("info", "Silakan unggah file excel 'Data Site Combat/Tower' di panel sidebar (opsi ke-5) untuk mengaktifkan fitur tracker inspeksi ini.")
+            note("info", "Silakan unggah file excel 'Data Site Combat/Tower' di panel sidebar (opsi ke-4) untuk mengaktifkan fitur tracker inspeksi ini.")
 
 else:
     for t in (tab1, tab2, tab3, tab4, tab5, tab6):
