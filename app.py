@@ -13,6 +13,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+import maintenance
 import tiara
 import tim
 
@@ -331,6 +332,34 @@ def process_pmg_file(file_bytes):
     except Exception as e:
         st.error(f"Error pembacaan PM Genset: {e}")
         return pd.DataFrame()
+
+def read_pm(files, slot):
+    """Kumpulkan tiket PMS/PMG; jenisnya mengikuti nomor tiket, bukan tempat unggahnya."""
+    frames = {}
+    for f in files or []:
+        data = f.getvalue()
+        try:
+            rows = read_maintenance_cached(data)
+        except Exception as e:
+            master_notices.append(("crit", f"File <b>{esc(f.name)}</b> tidak terbaca: {esc(e)}"))
+            continue
+        if rows is None:        # format PM lama
+            rows = process_pms_file(data) if slot == 'PMS' else process_pmg_file(data)
+            frames.setdefault(slot, []).append(rows)
+            continue
+        if rows.attrs['tanpa_submit']:
+            master_notices.append(("warn", f"<b>{rows.attrs['tanpa_submit']} tiket</b> pada {esc(f.name)} tidak punya waktu submit di kolom "
+                                           "<b>Field Submit Time</b>, jadi tanggalnya memakai <b>Schedule Date</b>."))
+        for src in maintenance.SOURCES:
+            part = rows[rows['Source'] == src]
+            if len(part): frames.setdefault(src, []).append(part)
+        if rows.empty: frames.setdefault(slot, []).append(rows)
+    return frames
+
+@st.cache_data(show_spinner=False)
+def read_maintenance_cached(file_bytes):
+    df = tiara.read_table(file_bytes, dtype=str)
+    return maintenance.kpi_rows(df) if maintenance.is_maintenance(df) else None
 
 @st.cache_data(show_spinner=False)
 def process_fna_file(file_bytes):
@@ -1022,8 +1051,8 @@ with st.sidebar:
     render('<div class="sb-title" style="margin-top:4px">Sumber Data</div><div class="sb-hint">Unggah semua export Tiara sekaligus (BPS, TS, FNA), langsung CSV asli tanpa diubah ke Excel. Jenis tiket dikenali dari kolom iWFM Ticket Number.</div>')
     render(f'<div class="sb-ref">Daftar tim: <b>{"menu Kelola Tim" if team_version else esc(file_master_name)}</b>, {len(master_pic_df)} anggota aktif.</div>')
     files_tiara = st.file_uploader("1. Export Tiara (BPS, TS, FNA)", type=['csv', 'xlsx', 'xls'], accept_multiple_files=True)
-    file_pms = st.file_uploader("2. PM Site", type=['csv', 'xlsx', 'xls'])
-    file_pmg = st.file_uploader("3. PM Genset", type=['csv', 'xlsx', 'xls'])
+    files_pms = st.file_uploader("2. PM Site (PMS)", type=['csv', 'xlsx', 'xls'], accept_multiple_files=True)
+    files_pmg = st.file_uploader("3. PM Genset (PMG)", type=['csv', 'xlsx', 'xls'], accept_multiple_files=True)
     file_combat = st.file_uploader("4. Data Site Combat/Tower (Inspeksi Khusus)", type=['csv', 'xlsx', 'xls'])
     with st.expander("Arsip sebelum Tiara (opsional)"):
         st.caption("Untuk bulan lama, atau untuk memulihkan nama PIC pada tiket lama yang di Tiara tercatat atas nama SWFM - System.")
@@ -1075,8 +1104,10 @@ if not df_tiara.empty:
     for src in tiara.TIARA_SOURCES:
         if (df_tiara['Source'] == src).any():
             src_frames[f'{src} (Tiara)'] = kpi_tiara[kpi_tiara['Source'] == src]
-if file_pms: src_frames['PM Site'] = process_pms_file(file_pms.getvalue())
-if file_pmg: src_frames['PM Genset'] = process_pmg_file(file_pmg.getvalue())
+for pm in (read_pm(files_pms, 'PMS'), read_pm(files_pmg, 'PMG')):
+    for src, parts in pm.items():
+        label = maintenance.SOURCES[src]
+        src_frames[label] = pd.concat([src_frames[label], *parts] if label in src_frames else parts, ignore_index=True)
 if file_swfm: src_frames['Arsip SWFM'] = swfm_old
 if file_fna: src_frames['Arsip FNA'] = process_fna_file(file_fna.getvalue())
 
@@ -1101,10 +1132,9 @@ if not has_data:
 else:
     df_raw = pd.concat(valid_frames, ignore_index=True)
     if 'NOP Tiket' not in df_raw.columns: df_raw['NOP Tiket'] = None
-    # Tiket yang sama di Tiara dan arsip lama dihitung sekali; baris Tiara didahulukan
-    is_wfm = df_raw['Source'].isin(tiara.TIARA_SOURCES)
+    # Tiket yang sama di beberapa file atau di arsip lama dihitung sekali; baris Tiara didahulukan
     ticket_key = df_raw['Ticket ID'].astype(str).str.strip().str.upper()
-    df_raw = df_raw[~(is_wfm & ticket_key.where(is_wfm).duplicated())]
+    df_raw = df_raw[~(df_raw['Ticket ID'].notna() & ticket_key.duplicated())]
     df_raw['Tanggal Utama'] = pd.to_datetime(df_raw['Tanggal Utama'], errors='coerce')
     df_raw = df_raw.dropna(subset=['Nama PIC'])
     df_raw['Nama PIC'] = df_raw['Nama PIC'].apply(normalize_name)
@@ -1123,11 +1153,14 @@ if has_data:
 retired = tim.retired_names(team_members)
 
 # === FITUR TRACKING & VALIDASI NAMA (AUTO-MAP & MANUAL OVERRIDE) ===
-tiara_pics = df_tiara[['PIC', 'NOP']].dropna().drop_duplicates() if not df_tiara.empty else pd.DataFrame(columns=['PIC', 'NOP'])
+ticket_pics = df_raw[['Nama PIC', 'NOP Tiket']].set_axis(['PIC', 'NOP'], axis=1).dropna()
+ticket_pics['NOP'] = ticket_pics['NOP'].map(format_nop)
+if not df_tiara.empty: ticket_pics = pd.concat([df_tiara[['PIC', 'NOP']].dropna(), ticket_pics])
+ticket_pics = ticket_pics[ticket_pics['NOP'] != 'Tidak Terdeteksi'].drop_duplicates()
 if not master_pic_df.empty:
     valid_master_names = master_pic_df['Nama PIC'].tolist()
-    tiara_nops = tiara_pics.groupby('PIC')['NOP'].agg(set).to_dict()
-    raw_names_unique = list(dict.fromkeys(df_raw['Nama PIC'].tolist() + list(tiara_nops)))
+    ticket_nops = ticket_pics.groupby('PIC')['NOP'].agg(set).to_dict()
+    raw_names_unique = list(dict.fromkeys(df_raw['Nama PIC'].tolist() + list(ticket_nops)))
     unmatched_names = [n for n in raw_names_unique if n not in valid_master_names]
 
     if 'name_overrides' not in st.session_state:
@@ -1141,13 +1174,13 @@ if not master_pic_df.empty:
         elif un in retired:
             mapped, status = None, "Nonaktif"
         else:
-            # Nama dari Tiara hanya dicocokkan ke master pada NOP tiketnya, agar tidak salah orang antar area
+            # Nama yang NOP tiketnya diketahui hanya dicocokkan ke master pada NOP tiketnya, agar tidak salah orang antar area
             candidates = valid_master_names
-            if un in tiara_nops:
-                candidates = master_pic_df.loc[master_pic_df['NOP'].isin(tiara_nops[un]), 'Nama PIC'].tolist()
+            if un in ticket_nops:
+                candidates = master_pic_df.loc[master_pic_df['NOP'].isin(ticket_nops[un]), 'Nama PIC'].tolist()
             matches = difflib.get_close_matches(un, candidates, n=1, cutoff=0.7)
             mapped = matches[0] if matches else None
-            if not mapped and un.split() and un not in tiara_nops:
+            if not mapped and un.split() and un not in ticket_nops:
                 un_first = un.split()[0].lower()
                 for vmn in valid_master_names:
                     if vmn.split()[0].lower() == un_first:
@@ -1172,7 +1205,7 @@ if not master_pic_df.empty:
         df_raw['_row'] = range(len(df_raw))
         df_raw = pd.merge(df_raw, master_pic_df[['Nama PIC', 'NOP']], on='Nama PIC', how='inner')
         # Nama yang terdaftar di >1 NOP: pakai NOP tiketnya bila diketahui, supaya tiket tidak terhitung ganda
-        same_nop = df_raw['NOP'] == df_raw['NOP Tiket']
+        same_nop = df_raw['NOP'] == df_raw['NOP Tiket'].map(format_nop)
         has_same = same_nop.groupby(df_raw['_row']).transform('any').astype(bool)
         df_raw = df_raw[same_nop | ~has_same].drop(columns='_row').reset_index(drop=True)
 elif has_data:
