@@ -29,12 +29,22 @@ def test_all_statuses_and_every_tiara_number_kept():
 
 def test_pm_keeps_unsubmitted():
     csv = b'Ticket No,Site,Site Name,Status,Submitted Date,PIC\nPMS-202612-000000004574,KKP005,ANJIR,Open,-,-\nTotal,,,,,\n'
-    rows, unggah = arsip.dari_pm(csv, 'pm.csv', 'PMS', NOW)
+    rows, unggah = arsip.dari_pm(csv, 'pm.csv', NOW)
     assert [(r['kunci_utama'], r['status'], r['submit'], r['pic']) for r in rows] == [('PMS202612000000004574', 'Open', None, None)]
     assert unggah[0]['posisi_data'] == '2026-12-30T08:00:00'
     json.dumps(rows, allow_nan=False)
-    with pytest.raises(arsip.ArsipError): arsip.dari_pm(csv, 'pm.csv', 'PMG', NOW)
-    with pytest.raises(arsip.ArsipError): arsip.dari_pm(b'a,b\n1,2\n', 'x.csv', 'PMS', NOW)
+    with pytest.raises(arsip.ArsipError): arsip.dari_pm(b'a,b\n1,2\n', 'x.csv', NOW)
+
+
+def test_maintenance_export_both_numbers_and_unfinished():
+    from test_maintenance import BASE
+    df = pd.DataFrame([{**BASE, 'Status : Code': 'NEW', 'Assignee : Name': '-', 'Field Submit Time': '-'},
+                       {**BASE, 'Ticket : Ticket Number': 'PMG9', 'Ticket : Ref Number 2': 'PMG-20261204-00000009'}])
+    rows, unggah = arsip.dari_pm(df.to_csv(index=False).encode(), 'MAINTENANCE_20261230080000.csv', NOW)
+    assert [(r['kunci'], r['sumber'], r['status'], r['pic']) for r in rows] == [
+        (['PMS1', 'PMS2026120400000001'], 'PMS', 'NEW', None), (['PMG2026120400000009', 'PMG9'], 'PMG', 'SUBMITTED', 'Budi Santoso')]
+    assert rows[1]['nop'] == 'NOP PANGKALAN BUN' and {u['sumber'] for u in unggah} == {'PMS', 'PMG'}
+    json.dumps([rows, unggah], allow_nan=False)
 
 
 def test_store_order_and_errors():

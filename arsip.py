@@ -7,6 +7,7 @@ import re
 import pandas as pd
 import requests
 
+import maintenance
 import tiara
 
 BATCH = 500
@@ -66,32 +67,45 @@ def dari_tiara(frames):
     return list(rows.values()), unggah
 
 
-def dari_pm(file_bytes, file_name, sumber, now):
-    """(tiket, unggah) dari export PM Site (PMS) atau PM Genset (PMG), termasuk yang belum submit."""
+def _tabel_pm(raw):
+    """Samakan kolom export MAINTENANCE dan format PM lama. nomor_lain = nomor kedua tiket yang sama."""
+    raw = raw.rename(columns=lambda c: re.sub(r'\s+', ' ', str(c)).strip())
+    baru = maintenance.is_maintenance(raw)
+    nama = ({'nomor': maintenance.COL_REF, 'nomor_lain': maintenance.COL_TICKET, 'Site ID': 'Site ID', 'Site Name': 'Site Name', 'Status': 'Status : Code'}
+            if baru else {'nomor': 'Ticket No', 'Site ID': 'Site', 'Site Name': 'Site Name', 'NOP': 'NOP', 'PIC': 'PIC', 'Status': 'Status', 'Submit': 'Submitted Date'})
+    hilang = [nama[k] for k in ('nomor', 'Site ID', 'Status') if nama[k] not in raw.columns]
+    if hilang: raise ArsipError('kolom tidak ditemukan: ' + ', '.join(hilang))
+    df = pd.DataFrame({k: tiara._text(raw[c]) if c in raw.columns else pd.Series(pd.NA, index=raw.index, dtype='string') for k, c in nama.items()})
+    if not baru:
+        return df.assign(nomor_lain=pd.NA, Submit=tiara.parse_times(df['Submit'])[0])
+    try:    # nama PIC, NOP, dan perbaikan baris bergeser mengikuti aturan KPI; statusnya disamakan supaya semua tiket ikut terbaca
+        k = maintenance.kpi_rows(raw.assign(**{'Status : Code': 'CLOSED'}))
+    except tiara.TiaraFormatError as e:
+        raise ArsipError(str(e)) from None
+    submit = tiara.parse_times(raw['Field Submit Time'])[0]
+    return df.assign(nomor=df['nomor'].fillna(df['nomor_lain']), PIC=k['Nama PIC'].reindex(df.index), NOP=k['NOP Tiket'].reindex(df.index), Submit=submit)
+
+
+def dari_pm(file_bytes, file_name, now):
+    """(tiket, unggah) dari export PM Site (PMS) atau PM Genset (PMG), termasuk yang belum submit. Jenisnya mengikuti awalan nomor."""
     try:
         raw = tiara.read_table(file_bytes, dtype=str)
     except Exception:
         raise ArsipError(f'file {file_name} tidak terbaca') from None
-    cols = {str(c).strip().lower(): c for c in raw.columns}
-    hilang = [c for c in ('Ticket No', 'Site', 'Status') if c.lower() not in cols]
-    if hilang: raise ArsipError(f"kolom {', '.join(hilang)} tidak ditemukan pada {file_name}")
-
-    def col(name):
-        return tiara._text(raw[cols[name]]) if name in cols else pd.Series(pd.NA, index=raw.index, dtype='string')
-
     m = re.search(r'(20\d{12})', file_name)
     posisi = pd.to_datetime(m.group(1), format='%Y%m%d%H%M%S', errors='coerce') if m else pd.NaT
     if pd.isna(posisi): posisi = pd.Timestamp(now)
-    df = pd.DataFrame({'nomor': col('ticket no').str.upper(), 'Site ID': col('site'), 'Site Name': col('site name'), 'NOP': col('nop'),
-                       'PIC': col('pic'), 'Status': col('status'), 'Submit': tiara.parse_times(col('submitted date'))[0]})
-    df = df[df['nomor'].str.match(rf'{sumber}.*\d').fillna(False).astype(bool)].assign(Snapshot=posisi)
+    df = _tabel_pm(raw).assign(Snapshot=posisi)
+    df['nomor'] = df['nomor'].str.upper()
+    df['sumber'] = df['nomor'].str.extract(r'^(PMS|PMG)\D*\d', expand=False)
     rows = {}
-    for r in df.to_dict('records'):
-        b = _baris(r, r['nomor'], sumber)
-        rows[b['kunci_utama']] = dict(b, kunci=[b['kunci_utama']])
-    if not rows: raise ArsipError(f'tidak ada nomor tiket {sumber} pada {file_name}')
-    return list(rows.values()), [{'sumber': sumber, 'nop': [], 'site': [], 'tgl_awal': None, 'tgl_akhir': None,
-                                  'posisi_data': _waktu(posisi), 'jumlah': len(rows)}]
+    for r in df[df['sumber'].notna()].to_dict('records'):
+        b = _baris(r, r['nomor'], r['sumber'])
+        rows[b['kunci_utama']] = dict(b, kunci=sorted({b['kunci_utama'], kunci(r['nomor_lain'])} - {''}))
+    if not rows: raise ArsipError(f'tidak ada nomor tiket PMS atau PMG pada {file_name}')
+    jumlah = pd.Series([r['sumber'] for r in rows.values()]).value_counts()
+    return list(rows.values()), [{'sumber': s, 'nop': [], 'site': [], 'tgl_awal': None, 'tgl_akhir': None,
+                                  'posisi_data': _waktu(posisi), 'jumlah': int(n)} for s, n in jumlah.items()]
 
 
 class Store:
