@@ -9,6 +9,7 @@ import pytest
 import test_tiara
 from test_tiara import load
 import arsip
+import tiara
 
 NOW = pd.Timestamp('2026-12-30 08:00:00')
 
@@ -73,7 +74,9 @@ def test_app_saves_uploaded_export(monkeypatch):
     import test_tim
     saved = {}
     monkeypatch.chdir(test_tim.ROOT)
-    monkeypatch.setattr(arsip.Store, 'terakhir', lambda self: {'BPS': NOW})
+    monkeypatch.setattr(arsip.Store, 'riwayat', lambda self: [{'sumber': 'BPS', 'nop': ['NOP X'], 'posisi_data': '2026-11-28T08:00:00'}])
+    monkeypatch.setattr(arsip.Store, 'pembanding', lambda self, tiket: [])
+    monkeypatch.setattr(arsip.Store, 'tiket', lambda self, a, b: saved.get('tiket', []))
     monkeypatch.setattr(arsip.Store, 'simpan', lambda self, tiket, unggah: saved.update(tiket=tiket, unggah=unggah))
     monkeypatch.setattr(test_tim.tim.Store, 'load', lambda self: (0, None))
     at = test_tim.open_app(('http://127.0.0.1:9', []))
@@ -84,3 +87,33 @@ def test_app_saves_uploaded_export(monkeypatch):
     test_tim.click(at, 'Buka')
     test_tim.click(at, 'Simpan tiket')
     assert not at.exception and [t['kunci_utama'] for t in saved['tiket']] == ['BPS2026122900000001'] and saved['unggah'][0]['jumlah'] == 1
+    assert any('1 tiket baru' in m.value and 'Ada tanggal terlewat' in m.value for m in at.markdown)
+
+
+def test_archive_gives_same_kpi_and_reupload_never_doubles():
+    a = load({'iWFM Ticket Number': 'BPS-20261201-00000001', 'Check In Time': '2026-12-01 09:00:00', 'Take Over Time': '2026-12-01 08:30:00', 'PIC Take Over Ticket': 'Budi'},
+             {'TIARA Ticket Number': 'B2', 'iWFM Ticket Number': 'BPS-20261202-00000002', 'Ticket Status': 'New', 'PIC Take Over Ticket': 'SWFM - System'})
+    rows, _ = arsip.dari_tiara([a])
+    kembali = arsip.ke_tiara(json.loads(json.dumps(rows)))
+    langsung = tiara.combine([a])[0]
+    for frames in ([kembali], [a, kembali]):
+        t = tiara.combine(frames)[0]
+        pd.testing.assert_frame_equal(tiara.kpi_rows(t).reset_index(drop=True), tiara.kpi_rows(langsung).reset_index(drop=True), check_dtype=False)
+        now = pd.Timestamp('2026-12-30 08:00:00')
+        x, y = (tiara.add_control(z, now).set_index('Ticket ID').sort_index() for z in (t, langsung))
+        assert x[['Tindakan', 'Prioritas', 'Temuan', 'Grup']].astype(str).equals(y[['Tindakan', 'Prioritas', 'Temuan', 'Grup']].astype(str))
+
+
+def test_summary_and_gap():
+    b = dict(status='New', pic=None, site_id='S1', take_over=None, check_in=None, submit=None, posisi_data='2026-12-30T08:00:00')
+    baru = [dict(b, kunci_utama='A'), dict(b, kunci_utama='B', status='Closed'), dict(b, kunci_utama='C'), dict(b, kunci_utama='D', posisi_data='2026-12-01T08:00:00')]
+    assert arsip.ringkas(baru, [dict(b, kunci_utama=k) for k in 'BCD']) == dict(baru=1, berubah=1, tetap=1, usang=1)
+    u = lambda awal: [{'sumber': 'BPS', 'nop': ['N'], 'tgl_awal': awal}]
+    lama = [{'sumber': 'BPS', 'nop': ['N'], 'posisi_data': '2026-12-28T08:00:00'}]
+    assert arsip.celah(u('2026-12-01'), lama) == [] == arsip.celah(u('2027-01-01'), []) and len(arsip.celah(u('2027-01-01'), lama)) == 1
+
+
+def test_archive_pm_counts_only_done():
+    r = dict(sumber='PMS', nomor='PMS-202612-000000004574', site_id='KKP005', site_name='A', pic='Budi', status='SUBMITTED', submit=None, dibuat='2026-12-05T00:00:00', nop='N')
+    d = arsip.ke_pm([r, dict(r, status='NEW'), dict(r, pic=None), dict(r, sumber='BPS')])
+    assert list(d['Tanggal Utama']) == ['2026-12-05T00:00:00'] and arsip.ke_pm([]).empty

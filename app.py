@@ -920,6 +920,10 @@ def render_team_tab(members, version, store, problem, excluded):
     st.download_button("Download Daftar Tim (.xlsx)", data=build_excel([("Daftar Tim", table, False)]), key="team_xlsx",
                        file_name="Daftar_Tim.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
+@st.cache_data(ttl=300, show_spinner="Memuat tiket tersimpan...")
+def load_archive(url, key, start, end):
+    return arsip.Store(url, key).tiket(start, end)
+
 def render_archive_tab(frames, pm_files, url, key):
     section_title("Simpan ke SiRapi", "Tiket yang disimpan di sini dibandingkan dengan request dana pada halaman Analisa Tiket di SiRapi.")
     if st.session_state.get('arsip_msg'): note("ok", st.session_state.pop('arsip_msg'))
@@ -941,7 +945,9 @@ def render_archive_tab(frames, pm_files, url, key):
 
     store = arsip.Store(url, key)
     try:
-        last = store.terakhir()
+        riwayat = store.riwayat()
+        last = {}
+        for x in riwayat: last.setdefault(x['sumber'], pd.Timestamp(x['posisi_data']))
         text = ", ".join(f"{k} {v:%d/%m/%Y %H:%M}" for k, v in sorted(last.items()))
         note("info", f"<b>Data terakhir yang tersimpan:</b> {esc(text)}." if text else "Belum ada tiket yang tersimpan.")
     except arsip.ArsipError as e:
@@ -951,6 +957,8 @@ def render_archive_tab(frames, pm_files, url, key):
         note("info", "Unggah export Tiara, PM Site, atau PM Genset pada panel kiri, lalu simpan di sini.")
         return
     st.caption(f"Siap disimpan: {len(frames)} export Tiara dan {len(pm_files)} file PM. Semua status tiket dan semua NOP ikut disimpan.")
+    st.caption("Menarik ulang dari tanggal 1 aman: tiket yang sudah tersimpan diperbarui, tidak digandakan. "
+               "Pada tarikan pertama bulan baru, mulai dari tanggal 1 bulan sebelumnya supaya tiket akhir bulan ikut selesai.")
     if not st.button("Simpan tiket", type="primary", key="arsip_save"): return
     try:
         with st.spinner("Menyimpan tiket..."):
@@ -958,11 +966,19 @@ def render_archive_tab(frames, pm_files, url, key):
             for f in pm_files:
                 a, b = arsip.dari_pm(f.getvalue(), f.name, datetime.now(WIB).replace(tzinfo=None))
                 tickets, uploads = tickets + a, uploads + b
+            hasil = arsip.ringkas(tickets, store.pembanding(tickets))
             store.simpan(tickets, uploads)
+            load_archive.clear()
     except arsip.ArsipError as e:
         st.error(f"Belum tersimpan: {e}. Perbaiki lalu tekan simpan sekali lagi; tiket tidak akan dobel.")
         return
-    st.session_state['arsip_msg'] = f"<b>Tersimpan.</b> {len(tickets):,} tiket siap dibandingkan di SiRapi."
+    msg = (f"<b>Tersimpan.</b> {hasil['baru']:,} tiket baru, {hasil['berubah']:,} tiket diperbarui, dan {hasil['tetap']:,} tiket "
+           "sama seperti sebelumnya. Data ini sudah bisa dibaca SiRapi.")
+    if hasil['usang']: msg += f" {hasil['usang']:,} tiket dilewati karena data yang tersimpan lebih baru."
+    for sumber, nop, dari, ke in arsip.celah(uploads, riwayat):
+        msg += (f"<br><b>Ada tanggal terlewat</b> pada {esc(sumber)} {esc(nop)}: tarikan sebelumnya {dari:%d/%m/%Y %H:%M}, tarikan ini mulai "
+                f"{ke:%d/%m/%Y}. Tarik ulang mulai {dari.replace(day=1):%d/%m/%Y} supaya tidak ada tiket yang hilang.")
+    st.session_state['arsip_msg'] = msg
     st.rerun()
 
 def render_team_forms(members, version, store, excluded):
@@ -1121,15 +1137,28 @@ with st.sidebar:
         st.warning("Pilih tanggal akhir.")
     render(f'<div class="tgt">Target hari evaluasi: <b>{target_days} hari</b><br>Rasio aman ≥ 1.0 berarti minimal {target_days} tiket per PIC.</div>')
 
-tiara_frames = []
+uploaded_frames = []
 for f in files_tiara or []:
     try:
-        tiara_frames.append(read_tiara_cached(f.getvalue(), f.name))
-        n_bad = tiara_frames[-1].attrs.get('baris_rusak', 0)
+        uploaded_frames.append(read_tiara_cached(f.getvalue(), f.name))
+        n_bad = uploaded_frames[-1].attrs.get('baris_rusak', 0)
         if n_bad:
             master_notices.append(("warn", f"<b>{n_bad} baris</b> pada {esc(f.name)} dilewati karena jumlah kolomnya tidak sesuai."))
     except Exception as e:
         master_notices.append(("crit", f"File <b>{esc(f.name)}</b> tidak terbaca sebagai export Tiara: {esc(e)}"))
+
+# Tiket tersimpan digabung dengan unggahan. Satu nomor tetap dihitung sekali dan data tarikan terbaru yang dipakai.
+saved_rows = []
+if sb_url and sb_key and st.session_state.get('team_admin'):
+    with st.sidebar:
+        use_saved = st.toggle("Pakai tiket tersimpan", value=True, help="Dashboard dihitung dari tiket yang pernah disimpan, tanpa mengunggah ulang.")
+    if use_saved:
+        try:
+            saved_rows = load_archive(sb_url, sb_key, d_start, d_end)
+        except arsip.ArsipError as e:
+            master_notices.append(("warn", f"<b>Tiket tersimpan belum terbaca</b> karena {esc(e)}. Dashboard memakai file yang diunggah saja."))
+saved_tiara, saved_pm = arsip.ke_tiara(saved_rows), arsip.ke_pm(saved_rows)
+tiara_frames = uploaded_frames + ([saved_tiara] if len(saved_tiara) else [])
 
 swfm_old = process_swfm_file(file_swfm.getvalue()) if file_swfm else pd.DataFrame()
 df_tiara, tiara_info, tiara_now = pd.DataFrame(), {}, None
@@ -1150,7 +1179,8 @@ if not df_tiara.empty:
     for src in tiara.TIARA_SOURCES:
         if (df_tiara['Source'] == src).any():
             src_frames[f'{src} (Tiara)'] = kpi_tiara[kpi_tiara['Source'] == src]
-for pm in (read_pm(files_pms, 'PMS'), read_pm(files_pmg, 'PMG')):
+pm_saved = {src: [g] for src, g in saved_pm.groupby('Source')} if len(saved_pm) else {}
+for pm in (read_pm(files_pms, 'PMS'), read_pm(files_pmg, 'PMG'), pm_saved):
     for src, parts in pm.items():
         label = maintenance.SOURCES[src]
         src_frames[label] = pd.concat([src_frames[label], *parts] if label in src_frames else parts, ignore_index=True)
@@ -1304,7 +1334,7 @@ with tab_team:
     render_team_tab(team_members, team_version, team_store, team_problem, excluded_from_all)
 
 with tab_arsip:
-    render_archive_tab(tiara_frames, [*(files_pms or []), *(files_pmg or [])], sb_url, sb_key)
+    render_archive_tab(uploaded_frames, [*(files_pms or []), *(files_pmg or [])], sb_url, sb_key)
 
 matrix_display = pd.DataFrame()
 df_master = pd.DataFrame()

@@ -17,6 +17,15 @@ create table if not exists public.tiket_tiara (
     posisi_data   timestamp not null,          -- waktu export ditarik
     disimpan_pada timestamptz not null default now()
 );
+-- Kolom tambahan supaya dashboard KPI bisa dihitung dari data tersimpan tanpa mengunggah ulang.
+alter table public.tiket_tiara
+    add column if not exists grup text,
+    add column if not exists kelas_site text,
+    add column if not exists sla_status text,
+    add column if not exists batas_sla timestamp,
+    add column if not exists site_up timestamp,
+    add column if not exists akun_sistem boolean not null default false,
+    add column if not exists check_in_rusak boolean not null default false;
 create index if not exists tiket_tiara_kunci_idx on public.tiket_tiara using gin (kunci);
 
 -- Rentang tanggal yang sudah pernah diunggah: pembeda "tidak ada di Tiara" dan "datanya belum diunggah".
