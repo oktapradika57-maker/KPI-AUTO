@@ -13,6 +13,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+import arsip
 import tiara
 import tim
 
@@ -890,6 +891,52 @@ def render_team_tab(members, version, store, problem, excluded):
     st.download_button("Download Daftar Tim (.xlsx)", data=build_excel([("Daftar Tim", table, False)]), key="team_xlsx",
                        file_name="Daftar_Tim.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
+def render_archive_tab(frames, pm_files, url, key):
+    section_title("Simpan ke SiRapi", "Tiket yang disimpan di sini dibandingkan dengan request dana pada halaman Analisa Tiket di SiRapi.")
+    if st.session_state.get('arsip_msg'): note("ok", st.session_state.pop('arsip_msg'))
+    pin = secret('PIN_ADMIN')
+    if not (url and key) or len(pin) < 6:
+        note("warn", "<b>Belum bisa menyimpan.</b> Isi <b>SUPABASE_URL</b>, <b>SUPABASE_KEY</b>, dan <b>PIN_ADMIN</b> "
+                     "(minimal 6 karakter) di Streamlit, menu Settings, bagian Secrets.")
+        return
+    if not st.session_state.get('team_admin'):
+        with st.form("arsip_pin"):
+            typed = st.text_input("PIN admin", type="password", help="Sama dengan PIN pada menu Kelola Tim.")
+            if st.form_submit_button("Buka", type="primary"):
+                if hmac.compare_digest(typed.strip().encode(), pin.encode()):
+                    st.session_state['team_admin'] = True
+                    st.rerun()
+                time.sleep(1)
+                st.error("PIN salah.")
+        return
+
+    store = arsip.Store(url, key)
+    try:
+        last = store.terakhir()
+        text = ", ".join(f"{k} {v:%d/%m/%Y %H:%M}" for k, v in sorted(last.items()))
+        note("info", f"<b>Data terakhir yang tersimpan:</b> {esc(text)}." if text else "Belum ada tiket yang tersimpan.")
+    except arsip.ArsipError as e:
+        note("crit", f"<b>Penyimpanan belum siap</b> karena {esc(e)}.")
+        return
+    pm_files = [(f, src) for f, src in pm_files if f]
+    if not frames and not pm_files:
+        note("info", "Unggah export Tiara, PM Site, atau PM Genset pada panel kiri, lalu simpan di sini.")
+        return
+    st.caption(f"Siap disimpan: {len(frames)} export Tiara dan {len(pm_files)} file PM. Semua status tiket dan semua NOP ikut disimpan.")
+    if not st.button("Simpan tiket", type="primary", key="arsip_save"): return
+    try:
+        with st.spinner("Menyimpan tiket..."):
+            tickets, uploads = arsip.dari_tiara(frames)
+            for f, src in pm_files:
+                a, b = arsip.dari_pm(f.getvalue(), f.name, src, datetime.now(WIB).replace(tzinfo=None))
+                tickets, uploads = tickets + a, uploads + b
+            store.simpan(tickets, uploads)
+    except arsip.ArsipError as e:
+        st.error(f"Belum tersimpan: {e}. Perbaiki lalu tekan simpan sekali lagi; tiket tidak akan dobel.")
+        return
+    st.session_state['arsip_msg'] = f"<b>Tersimpan.</b> {len(tickets):,} tiket siap dibandingkan di SiRapi."
+    st.rerun()
+
 def render_team_forms(members, version, store, excluded):
     def save(change, text, names=()):
         try:
@@ -1213,7 +1260,7 @@ with notice_slot:
         note(kind, text)
 
 # --- TABS LAYOUT TERBARU (TAB 6 DITAMBAHKAN UNTUK INSPEKSI TOWER) ---
-tab1, tab_ctrl, tab2, tab3, tab4, tab5, tab_team, tab6 = st.tabs(["Analisa Rentang Waktu", "Kontrol Tiket Lapangan", "Matriks Performa Bulanan", "WA Broadcast", "Raw Data & Export", "Validasi Nama PIC", "Kelola Tim", "Inspeksi Tower (Combat)"])
+tab1, tab_ctrl, tab2, tab3, tab4, tab5, tab_team, tab_arsip, tab6 = st.tabs(["Analisa Rentang Waktu", "Kontrol Tiket Lapangan", "Matriks Performa Bulanan", "WA Broadcast", "Raw Data & Export", "Validasi Nama PIC", "Kelola Tim", "Simpan ke SiRapi", "Inspeksi Tower (Combat)"])
 
 with tab_ctrl:
     if df_tiara.empty:
@@ -1223,6 +1270,9 @@ with tab_ctrl:
 
 with tab_team:
     render_team_tab(team_members, team_version, team_store, team_problem, excluded_from_all)
+
+with tab_arsip:
+    render_archive_tab(tiara_frames, [(file_pms, 'PMS'), (file_pmg, 'PMG')], sb_url, sb_key)
 
 matrix_display = pd.DataFrame()
 df_master = pd.DataFrame()
