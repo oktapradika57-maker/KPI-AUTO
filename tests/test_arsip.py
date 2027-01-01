@@ -90,6 +90,21 @@ def test_app_saves_uploaded_export(monkeypatch):
     assert any('1 tiket baru' in m.value and 'Ada tanggal terlewat' in m.value for m in at.markdown)
 
 
+def test_saved_tickets_open_from_sidebar(monkeypatch):
+    import test_tim
+    today = pd.Timestamp.now(tz='Asia/Jakarta').strftime('%Y-%m-%d')
+    a = load({'iWFM Ticket Number': 'BPS-20261231-00000001', 'Check In Time': f'{today} 00:00:01', 'Created Time': f'{today} 00:00:00', 'PIC Take Over Ticket': 'Budi'})
+    monkeypatch.chdir(test_tim.ROOT)
+    monkeypatch.setattr(arsip.Store, 'tiket', lambda self, x, y: arsip.dari_tiara([a])[0])
+    monkeypatch.setattr(arsip.Store, 'riwayat', lambda self: [])
+    monkeypatch.setattr(test_tim.tim.Store, 'load', lambda self: (0, None))
+    at = test_tim.open_app(('http://127.0.0.1:9', []), SHEET_TIKET='abc')
+    assert not any('1 baris valid' in m.value for m in at.markdown)
+    next(t for t in at.text_input if t.label == 'PIN').input('rahasia1')
+    test_tim.click(at, 'Buka data')
+    assert not at.exception and any('1 baris valid' in m.value for m in at.markdown)
+
+
 def test_archive_gives_same_kpi_and_reupload_never_doubles():
     a = load({'iWFM Ticket Number': 'BPS-20261201-00000001', 'Check In Time': '2026-12-01 09:00:00', 'Take Over Time': '2026-12-01 08:30:00', 'PIC Take Over Ticket': 'Budi'},
              {'TIARA Ticket Number': 'B2', 'iWFM Ticket Number': 'BPS-20261202-00000002', 'Ticket Status': 'New', 'PIC Take Over Ticket': 'SWFM - System'})
@@ -117,3 +132,41 @@ def test_archive_pm_counts_only_done():
     r = dict(sumber='PMS', nomor='PMS-202612-000000004574', site_id='KKP005', site_name='A', pic='Budi', status='SUBMITTED', submit=None, dibuat='2026-12-05T00:00:00', nop='N')
     d = arsip.ke_pm([r, dict(r, status='NEW'), dict(r, pic=None), dict(r, sumber='BPS')])
     assert list(d['Tanggal Utama']) == ['2026-12-05T00:00:00'] and arsip.ke_pm([]).empty
+
+
+class Tab:
+    def __init__(self, title, rows): self.title, self.row_count, self.isi = title, rows, {}
+    def freeze(self, rows): pass
+    def resize(self, rows): self.row_count = rows; self.isi = {k: v for k, v in self.isi.items() if k <= rows}
+    def update(self, range_name, values, value_input_option):
+        awal = int(range_name[1:])
+        assert awal + len(values) - 1 <= self.row_count
+        self.isi.update({awal + i: v for i, v in enumerate(values)})
+
+
+class Buku:
+    def __init__(self): self.tabs = []
+    def worksheets(self): return self.tabs
+    def add_worksheet(self, title, rows, cols): self.tabs.append(Tab(title, rows)); return self.tabs[-1]
+
+
+def test_sheet_copy_has_one_row_per_ticket_after_repeated_pulls(monkeypatch):
+    """Tarikan tgl 1 jam 8, tgl 1 siang, lalu tgl 2 dari tanggal 1: tiket yang sama tetap satu baris dengan status terakhir."""
+    import salinan
+    monkeypatch.setattr(salinan, 'POTONG', 2)
+    db = {}
+    class S:
+        def tiket(self, a, b): return list(db.values())
+    def simpan(buku, jam, *isi):
+        rows = [dict(kunci_utama=k, nomor=k, sumber='BPS', status=s, dibuat=d, posisi_data=jam) for k, s, d in isi]
+        db.update({r['kunci_utama']: r for r in rows})
+        return salinan.tulis(buku, S(), rows)
+    b, A = Buku(), ('A', 'New', '2027-01-01T07:00:00')
+    assert simpan(b, '2027-01-01T08:00:00', A) == {'2027-01': 1}
+    simpan(b, '2027-01-01T13:00:00', ('A', 'In Progress', A[2]), ('B', 'New', '2027-01-01T12:00:00'))
+    n = simpan(b, '2027-01-02T08:00:00', ('A', 'Closed', A[2]), ('B', 'Closed', '2027-01-01T12:00:00'), ('C', 'New', '2027-01-02T07:00:00'), ('D', 'New', '2026-12-31T07:00:00'))
+    assert n == {'2026-12': 1, '2027-01': 3}
+    isi = [t for t in b.tabs if t.title == 'Tiket 2027-01'][0].isi
+    assert [(r[0], r[7], r[12]) for r in list(isi.values())[1:]] == [('C', 'New', '2027-01-02 08:00'), ('B', 'Closed', '2027-01-02 08:00'), ('A', 'Closed', '2027-01-02 08:00')]
+    assert salinan.id_sheet('https://docs.google.com/spreadsheets/d/abc-1_X/edit#gid=0') == salinan.id_sheet('abc-1_X') == 'abc-1_X'
+    with pytest.raises(salinan.SalinanError): salinan.buka('{rusak', 'x')

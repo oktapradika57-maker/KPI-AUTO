@@ -14,6 +14,7 @@ import plotly.express as px
 import streamlit as st
 
 import arsip
+import salinan
 import maintenance
 import tiara
 import tim
@@ -920,6 +921,29 @@ def render_team_tab(members, version, store, problem, excluded):
     st.download_button("Download Daftar Tim (.xlsx)", data=build_excel([("Daftar Tim", table, False)]), key="team_xlsx",
                        file_name="Daftar_Tim.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
+def pin_form(key, pin, label="PIN admin", button="Buka"):
+    with st.form(key):
+        typed = st.text_input(label, type="password", help="Sama dengan PIN pada menu Kelola Tim.")
+        if st.form_submit_button(button, type="primary"):
+            if hmac.compare_digest(typed.strip().encode(), pin.encode()):
+                st.session_state['team_admin'] = True
+                st.rerun()
+            time.sleep(1)
+            st.error("PIN salah.")
+
+def sheet_url():
+    return f"https://docs.google.com/spreadsheets/d/{salinan.id_sheet(secret('SHEET_TIKET'))}" if secret('SHEET_TIKET') else ""
+
+def copy_to_sheet(store, tickets):
+    """Salin ke Google Sheet bila sudah diatur. Gagal menyalin tidak membatalkan penyimpanan."""
+    if not (sheet_url() and secret('GCP_JSON')): return ""
+    try:
+        with st.spinner("Menyalin ke Google Sheet..."):
+            n = salinan.tulis(salinan.buka(secret('GCP_JSON'), secret('SHEET_TIKET')), store, tickets)
+    except (salinan.SalinanError, arsip.ArsipError) as e:
+        return f"<br><b>Salinan Google Sheet belum diperbarui</b> karena {esc(e)}. Tiket tetap aman tersimpan; tekan simpan lagi setelah diperbaiki."
+    return "<br>Google Sheet diperbarui: " + ", ".join(f"Tiket {b} ({x:,} tiket)" for b, x in n.items()) + "."
+
 @st.cache_data(ttl=300, show_spinner="Memuat tiket tersimpan...")
 def load_archive(url, key, start, end):
     return arsip.Store(url, key).tiket(start, end)
@@ -933,14 +957,7 @@ def render_archive_tab(frames, pm_files, url, key):
                      "(minimal 6 karakter) di Streamlit, menu Settings, bagian Secrets.")
         return
     if not st.session_state.get('team_admin'):
-        with st.form("arsip_pin"):
-            typed = st.text_input("PIN admin", type="password", help="Sama dengan PIN pada menu Kelola Tim.")
-            if st.form_submit_button("Buka", type="primary"):
-                if hmac.compare_digest(typed.strip().encode(), pin.encode()):
-                    st.session_state['team_admin'] = True
-                    st.rerun()
-                time.sleep(1)
-                st.error("PIN salah.")
+        pin_form("arsip_pin", pin)
         return
 
     store = arsip.Store(url, key)
@@ -953,6 +970,7 @@ def render_archive_tab(frames, pm_files, url, key):
     except arsip.ArsipError as e:
         note("crit", f"<b>Penyimpanan belum siap</b> karena {esc(e)}.")
         return
+    if sheet_url(): st.link_button("Buka Google Sheet tiket", sheet_url())
     if not frames and not pm_files:
         note("info", "Unggah export Tiara, PM Site, atau PM Genset pada panel kiri, lalu simpan di sini.")
         return
@@ -978,7 +996,7 @@ def render_archive_tab(frames, pm_files, url, key):
     for sumber, nop, dari, ke in arsip.celah(uploads, riwayat):
         msg += (f"<br><b>Ada tanggal terlewat</b> pada {esc(sumber)} {esc(nop)}: tarikan sebelumnya {dari:%d/%m/%Y %H:%M}, tarikan ini mulai "
                 f"{ke:%d/%m/%Y}. Tarik ulang mulai {dari.replace(day=1):%d/%m/%Y} supaya tidak ada tiket yang hilang.")
-    st.session_state['arsip_msg'] = msg
+    st.session_state['arsip_msg'] = msg + copy_to_sheet(store, tickets)
     st.rerun()
 
 def render_team_forms(members, version, store, excluded):
@@ -1149,6 +1167,10 @@ for f in files_tiara or []:
 
 # Tiket tersimpan digabung dengan unggahan. Satu nomor tetap dihitung sekali dan data tarikan terbaru yang dipakai.
 saved_rows = []
+if sb_url and sb_key and len(secret('PIN_ADMIN')) >= 6 and not st.session_state.get('team_admin'):
+    with st.sidebar, st.expander("Buka tiket tersimpan"):
+        st.caption("Isi PIN untuk memakai tiket yang sudah disimpan, tanpa mengunggah ulang.")
+        pin_form("saved_pin", secret('PIN_ADMIN'), "PIN", "Buka data")
 if sb_url and sb_key and st.session_state.get('team_admin'):
     with st.sidebar:
         use_saved = st.toggle("Pakai tiket tersimpan", value=True, help="Dashboard dihitung dari tiket yang pernah disimpan, tanpa mengunggah ulang.")
