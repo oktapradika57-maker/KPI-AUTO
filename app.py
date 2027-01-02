@@ -1,4 +1,5 @@
 import html as html_lib
+import importlib
 import inspect
 import io
 import os
@@ -18,6 +19,12 @@ import salinan
 import maintenance
 import tiara
 import tim
+
+# Setelah pembaruan, Streamlit Cloud menjalankan app.py baru tetapi bisa masih memegang modul lama di memori.
+# Urutannya mengikuti ketergantungan: modul yang dipakai modul lain dimuat lebih dulu.
+_MODUL = (tiara, maintenance, tim, arsip, salinan)
+if any(getattr(m, 'VERSI_BERKAS', None) != os.path.getmtime(m.__file__) for m in _MODUL):
+    for _m in _MODUL: importlib.reload(_m)
 
 st.set_page_config(
     page_title="Productivity & KPI Tracker",

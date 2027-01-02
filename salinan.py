@@ -4,11 +4,14 @@ Yang disalin hanya tiket BPS, TS, dan FNA yang dipegang orang lapangan (ada PIC)
 Baris dicari dari nomor tiketnya: yang sudah ada diperbarui di tempat, yang baru ditambah di bawah. Tidak ada baris yang dihapus,
 dan kolom di kanan "Data Per" (mis. Catatan) milik tim, tidak pernah ditulis aplikasi. Modul ini tanpa Streamlit supaya mudah diuji.
 """
+import os
 import json
 import re
 
 import arsip
 import tiara
+
+VERSI_BERKAS = os.path.getmtime(__file__)     # dipakai app.py untuk mengenali modul lama setelah pembaruan
 
 SHEET = 'https://docs.google.com/spreadsheets/d/1Fi3PqUAt9oudqayelLA3eglRROyJ9nrw5kN-o1_elQQ/edit#gid=267177943'
 TAB = 'Tiketing FME L'

@@ -3,7 +3,10 @@
 Modul ini tanpa Streamlit supaya mudah diuji. Satu anggota adalah dict:
 nama, role, nop, aktif, nama_lama (nama sebelumnya yang masih muncul di tiket).
 """
+import os
 import requests
+
+VERSI_BERKAS = os.path.getmtime(__file__)     # dipakai app.py untuk mengenali modul lama setelah pembaruan
 
 TABLE = 'tim_kpi'
 

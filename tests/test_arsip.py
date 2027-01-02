@@ -105,6 +105,15 @@ def test_saved_tickets_open_from_sidebar(monkeypatch):
     assert not at.exception and any('1 baris valid' in m.value for m in at.markdown)
 
 
+def test_app_reloads_modules_left_over_from_previous_version():
+    """Kejadian 2 Januari 2027: app.py baru memakai salinan.py lama yang belum punya SHEET."""
+    import salinan
+    import test_tim
+    del salinan.SHEET, salinan.VERSI_BERKAS
+    at = test_tim.open_app()
+    assert not at.exception and salinan.SHEET
+
+
 def test_archive_gives_same_kpi_and_reupload_never_doubles():
     a = load({'iWFM Ticket Number': 'BPS-20261201-00000001', 'Check In Time': '2026-12-01 09:00:00', 'Take Over Time': '2026-12-01 08:30:00', 'PIC Take Over Ticket': 'Budi'},
              {'TIARA Ticket Number': 'B2', 'iWFM Ticket Number': 'BPS-20261202-00000002', 'Ticket Status': 'New', 'PIC Take Over Ticket': 'SWFM - System'})
