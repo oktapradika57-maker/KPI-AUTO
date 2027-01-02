@@ -931,18 +931,16 @@ def pin_form(key, pin, label="PIN admin", button="Buka"):
             time.sleep(1)
             st.error("PIN salah.")
 
-def sheet_url():
-    return f"https://docs.google.com/spreadsheets/d/{salinan.id_sheet(secret('SHEET_TIKET'))}" if secret('SHEET_TIKET') else ""
-
-def copy_to_sheet(store, tickets):
-    """Salin ke Google Sheet bila sudah diatur. Gagal menyalin tidak membatalkan penyimpanan."""
-    if not (sheet_url() and secret('GCP_JSON')): return ""
+def copy_to_sheet(store):
+    """Salin tiket FME ke Google Sheet. Gagal menyalin tidak membatalkan penyimpanan."""
+    if not secret('GCP_JSON'):
+        return "<br>Google Sheet belum diperbarui karena <b>GCP_JSON</b> belum diisi di Secrets."
     try:
         with st.spinner("Menyalin ke Google Sheet..."):
-            n = salinan.tulis(salinan.buka(secret('GCP_JSON'), secret('SHEET_TIKET')), store, tickets)
+            baru, ubah = salinan.tulis(salinan.buka(secret('GCP_JSON'), salinan.SHEET), store, datetime.now(WIB).date())
     except (salinan.SalinanError, arsip.ArsipError) as e:
-        return f"<br><b>Salinan Google Sheet belum diperbarui</b> karena {esc(e)}. Tiket tetap aman tersimpan; tekan simpan lagi setelah diperbaiki."
-    return "<br>Google Sheet diperbarui: " + ", ".join(f"Tiket {b} ({x:,} tiket)" for b, x in n.items()) + "."
+        return f"<br><b>Google Sheet belum diperbarui</b> karena {esc(e)}. Tiket tetap aman tersimpan; tekan simpan lagi setelah diperbaiki."
+    return f"<br>Tab <b>{salinan.TAB}</b> diperbarui: {baru:,} tiket FME baru dan {ubah:,} tiket diperbarui."
 
 @st.cache_data(ttl=300, show_spinner="Memuat tiket tersimpan...")
 def load_archive(url, key, start, end):
@@ -970,7 +968,7 @@ def render_archive_tab(frames, pm_files, url, key):
     except arsip.ArsipError as e:
         note("crit", f"<b>Penyimpanan belum siap</b> karena {esc(e)}.")
         return
-    if sheet_url(): st.link_button("Buka Google Sheet tiket", sheet_url())
+    st.link_button("Buka catatan tiket FME (Google Sheet)", salinan.SHEET)
     if not frames and not pm_files:
         note("info", "Unggah export Tiara, PM Site, atau PM Genset pada panel kiri, lalu simpan di sini.")
         return
@@ -996,7 +994,7 @@ def render_archive_tab(frames, pm_files, url, key):
     for sumber, nop, dari, ke in arsip.celah(uploads, riwayat):
         msg += (f"<br><b>Ada tanggal terlewat</b> pada {esc(sumber)} {esc(nop)}: tarikan sebelumnya {dari:%d/%m/%Y %H:%M}, tarikan ini mulai "
                 f"{ke:%d/%m/%Y}. Tarik ulang mulai {dari.replace(day=1):%d/%m/%Y} supaya tidak ada tiket yang hilang.")
-    st.session_state['arsip_msg'] = msg + copy_to_sheet(store, tickets)
+    st.session_state['arsip_msg'] = msg + copy_to_sheet(store)
     st.rerun()
 
 def render_team_forms(members, version, store, excluded):
