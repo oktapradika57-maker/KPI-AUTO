@@ -98,7 +98,7 @@ def test_saved_tickets_open_from_sidebar(monkeypatch):
     monkeypatch.setattr(arsip.Store, 'tiket', lambda self, x, y: arsip.dari_tiara([a])[0])
     monkeypatch.setattr(arsip.Store, 'riwayat', lambda self: [])
     monkeypatch.setattr(test_tim.tim.Store, 'load', lambda self: (0, None))
-    at = test_tim.open_app(('http://127.0.0.1:9', []), SHEET_TIKET='abc')
+    at = test_tim.open_app(('http://127.0.0.1:9', []))
     assert not any('1 baris valid' in m.value for m in at.markdown)
     next(t for t in at.text_input if t.label == 'PIN').input('rahasia1')
     test_tim.click(at, 'Buka data')
@@ -135,38 +135,42 @@ def test_archive_pm_counts_only_done():
 
 
 class Tab:
-    def __init__(self, title, rows): self.title, self.row_count, self.isi = title, rows, {}
-    def freeze(self, rows): pass
-    def resize(self, rows): self.row_count = rows; self.isi = {k: v for k, v in self.isi.items() if k <= rows}
-    def update(self, range_name, values, value_input_option):
-        awal = int(range_name[1:])
-        assert awal + len(values) - 1 <= self.row_count
-        self.isi.update({awal + i: v for i, v in enumerate(values)})
+    title = 'Tiketing FME L'
+    def __init__(self): self.isi, self.row_count, self.tulisan = [], 4, 0
+    def get(self, rng): return [r[:14] for r in self.isi]
+    def resize(self, rows): self.row_count = rows
+    def batch_update(self, data, value_input_option):
+        for d in data:
+            for i, v in enumerate(d['values'], int(d['range'][1:]) - 1):
+                assert i < self.row_count
+                self.isi += [[]] * (i + 1 - len(self.isi))
+                self.isi[i] = v + self.isi[i][len(v):]
+                self.tulisan += 1
 
 
-class Buku:
-    def __init__(self): self.tabs = []
-    def worksheets(self): return self.tabs
-    def add_worksheet(self, title, rows, cols): self.tabs.append(Tab(title, rows)); return self.tabs[-1]
-
-
-def test_sheet_copy_has_one_row_per_ticket_after_repeated_pulls(monkeypatch):
-    """Tarikan tgl 1 jam 8, tgl 1 siang, lalu tgl 2 dari tanggal 1: tiket yang sama tetap satu baris dengan status terakhir."""
+def test_sheet_one_row_per_ticket_and_team_notes_kept():
+    """Tarikan tgl 1 jam 8, tgl 1 siang, lalu tgl 2: tiket yang sama tetap satu baris, catatan tim tetap di tiketnya."""
     import salinan
-    monkeypatch.setattr(salinan, 'POTONG', 2)
-    db = {}
+    db, tab = {}, Tab()
     class S:
-        def tiket(self, a, b): return list(db.values())
-    def simpan(buku, jam, *isi):
-        rows = [dict(kunci_utama=k, nomor=k, sumber='BPS', status=s, dibuat=d, posisi_data=jam) for k, s, d in isi]
-        db.update({r['kunci_utama']: r for r in rows})
-        return salinan.tulis(buku, S(), rows)
-    b, A = Buku(), ('A', 'New', '2027-01-01T07:00:00')
-    assert simpan(b, '2027-01-01T08:00:00', A) == {'2027-01': 1}
-    simpan(b, '2027-01-01T13:00:00', ('A', 'In Progress', A[2]), ('B', 'New', '2027-01-01T12:00:00'))
-    n = simpan(b, '2027-01-02T08:00:00', ('A', 'Closed', A[2]), ('B', 'Closed', '2027-01-01T12:00:00'), ('C', 'New', '2027-01-02T07:00:00'), ('D', 'New', '2026-12-31T07:00:00'))
-    assert n == {'2026-12': 1, '2027-01': 3}
-    isi = [t for t in b.tabs if t.title == 'Tiket 2027-01'][0].isi
-    assert [(r[0], r[7], r[12]) for r in list(isi.values())[1:]] == [('C', 'New', '2027-01-02 08:00'), ('B', 'Closed', '2027-01-02 08:00'), ('A', 'Closed', '2027-01-02 08:00')]
-    assert salinan.id_sheet('https://docs.google.com/spreadsheets/d/abc-1_X/edit#gid=0') == salinan.id_sheet('abc-1_X') == 'abc-1_X'
+        def tiket(self, a, b, hanya_pic): return [r for r in db.values() if r['pic']]
+    class B:
+        def worksheets(self): return [tab]
+    def simpan(jam, *isi):
+        db.update({arsip.kunci(k): dict(kunci_utama=arsip.kunci(k), nomor=k, sumber=k[:3], pic=p, status=s, dibuat='2027-01-01T07:00:00', posisi_data=jam) for k, s, p in isi})
+        return salinan.tulis(B(), S(), '2027-01-02')
+    nomor = lambda: [r[1] for r in tab.isi[2:]]
+    assert simpan('2027-01-01T08:00:00', ('BPS-1', 'In Progress', 'Budi'), ('BPS-9', 'New', None), ('PMS-1', 'New', 'Budi')) == (1, 0)
+    assert tab.isi[1][-1] == 'Catatan' and nomor() == ['BPS-1']
+    tab.isi[2] = tab.isi[2] + ['sudah ditelepon']
+    tab.isi.append(['', 'ditulis tim sendiri'])
+    assert simpan('2027-01-01T13:00:00', ('BPS-1', 'Submitted', 'Budi'), ('BPS-2', 'New', 'Cici')) == (1, 1)
+    tab.isi[2], tab.isi[4] = tab.isi[4], tab.isi[2]      # tim mengurutkan ulang sheet
+    assert simpan('2027-01-02T08:00:00', ('BPS-1', 'Closed', 'Budi')) == (0, 1)
+    assert nomor() == ['BPS-2', 'ditulis tim sendiri', 'BPS-1'] and tab.isi[4][8] == 'Closed' and tab.isi[4][14] == 'sudah ditelepon'
+    n = tab.tulisan
+    assert salinan.tulis(B(), S(), '2027-01-02') == (0, 0) and tab.tulisan == n
+    tab.isi[1] = ['diubah'] + tab.isi[1][1:]
+    with pytest.raises(salinan.SalinanError): salinan.tulis(B(), S(), '2027-01-02')
+    assert salinan.id_sheet(salinan.SHEET) == '1Fi3PqUAt9oudqayelLA3eglRROyJ9nrw5kN-o1_elQQ'
     with pytest.raises(salinan.SalinanError): salinan.buka('{rusak', 'x')

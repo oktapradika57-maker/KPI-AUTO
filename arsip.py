@@ -215,11 +215,11 @@ class Store:
                                               'and': f'(kunci_utama.gte.{min(ks)},kunci_utama.lte.{max(ks)})', 'order': 'kunci_utama'})
         return out
 
-    def tiket(self, awal, akhir):
+    def tiket(self, awal, akhir, hanya_pic=False):
         """Tiket yang dibuat, check-in, atau submit pada rentang tanggal itu (inklusif)."""
         a, b = pd.Timestamp(awal).date().isoformat(), (pd.Timestamp(akhir) + pd.Timedelta(days=1)).date().isoformat()
         return self._baca('tiket_tiara', {'select': '*', 'or': '(' + ','.join(f'and({c}.gte.{a},{c}.lt.{b})' for c in ('dibuat', 'check_in', 'submit')) + ')',
-                                          'order': 'kunci_utama'})
+                                          'order': 'kunci_utama', **({'pic': 'not.is.null'} if hanya_pic else {})})
 
     def riwayat(self):
         """200 unggahan terakhir, terbaru lebih dulu."""

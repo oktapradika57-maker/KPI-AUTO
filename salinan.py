@@ -1,33 +1,33 @@
-"""Salinan tiket tersimpan ke Google Sheet: satu tab per bulan, satu baris per tiket.
+"""Salinan tiket FME ke Google Sheet, tab "Tiketing FME L": satu baris per nomor tiket.
 
-Isi tab selalu ditulis ulang dari Supabase, jadi unggahan berulang tidak pernah membuat baris dobel dan salinan yang gagal
-pulih sendiri pada penyimpanan berikutnya. Modul ini tanpa Streamlit supaya mudah diuji.
+Yang disalin hanya tiket BPS, TS, dan FNA yang dipegang orang lapangan (ada PIC); tiket yang selesai lewat sistem tetap di Supabase.
+Baris dicari dari nomor tiketnya: yang sudah ada diperbarui di tempat, yang baru ditambah di bawah. Tidak ada baris yang dihapus,
+dan kolom di kanan "Data Per" (mis. Catatan) milik tim, tidak pernah ditulis aplikasi. Modul ini tanpa Streamlit supaya mudah diuji.
 """
 import json
 import re
 
-import pandas as pd
+import arsip
+import tiara
 
-KOLOM = {'nomor': 'Nomor Tiket', 'no_tiara': 'No TIARA', 'sumber': 'Jenis', 'site_id': 'Site ID', 'site_name': 'Site Name', 'nop': 'NOP', 'pic': 'PIC',
-         'status': 'Status', 'dibuat': 'Dibuat', 'take_over': 'Take Over', 'check_in': 'Check In', 'submit': 'Submit', 'posisi_data': 'Data Per'}
+SHEET = 'https://docs.google.com/spreadsheets/d/1Fi3PqUAt9oudqayelLA3eglRROyJ9nrw5kN-o1_elQQ/edit#gid=267177943'
+TAB = 'Tiketing FME L'
+MULAI = '2027-01-01'
+JUDUL = 'MONITORING TIKET FME (BPS, TS, FNA)'
+KOLOM = {'periode': 'Periode', 'nomor': 'Nomor Tiket', 'no_tiara': 'No TIARA', 'sumber': 'Jenis', 'nop': 'NOP', 'site_id': 'Site ID', 'site_name': 'Site Name',
+         'pic': 'PIC', 'status': 'Status', 'dibuat': 'Dibuat', 'take_over': 'Take Over', 'check_in': 'Check In', 'submit': 'Submit', 'posisi_data': 'Data Per'}
 WAKTU = ('dibuat', 'take_over', 'check_in', 'submit', 'posisi_data')
-POTONG = 5000
+AKHIR = chr(ord('A') + len(KOLOM) - 1)      # huruf kolom terakhir milik aplikasi
 
 
 class SalinanError(RuntimeError):
     """Google Sheet gagal ditulis; pesannya aman ditampilkan."""
 
 
-def bulan_tiket(r):
-    """'2027-01' menurut waktu dibuat; tiket PM tanpa waktu itu memakai waktu submit."""
-    return str(r.get('dibuat') or r.get('submit') or r.get('check_in') or '')[:7]
-
-
-def isi_bulan(rows, bulan):
-    """Baris tab satu bulan, tiket terbaru di atas."""
-    pilih = {r['kunci_utama']: r for r in rows if bulan_tiket(r) == bulan}.values()
-    pilih = sorted(pilih, key=lambda r: (str(r.get('dibuat') or ''), r['nomor']), reverse=True)
-    return [list(KOLOM.values())] + [[str(r.get(c) or '').replace('T', ' ')[:16] if c in WAKTU else str(r.get(c) or '') for c in KOLOM] for r in pilih]
+def baris(r):
+    """Isi satu baris, semuanya teks supaya bisa dibandingkan dengan isi sheet."""
+    r = {**r, 'periode': str(r.get('dibuat') or '')[:7]}
+    return [str(r.get(c) or '').replace('T', ' ')[:16] if c in WAKTU else str(r.get(c) or '') for c in KOLOM]
 
 
 def id_sheet(teks):
@@ -52,24 +52,46 @@ def buka(gcp_json, sheet):
         raise SalinanError('sheet tidak bisa dibuka, periksa link dan izinnya') from None
 
 
-def tulis(ss, store, tiket):
-    """Tulis ulang tab tiap bulan yang ada di unggahan. Mengembalikan {bulan: jumlah tiket}."""
-    hasil = {}
-    for bulan in sorted({bulan_tiket(t) for t in tiket} - {''}):
-        awal = pd.Timestamp(bulan + '-01')
-        data = isi_bulan(store.tiket(awal, awal + pd.offsets.MonthEnd(0)), bulan)
-        try:
-            tab = {w.title: w for w in ss.worksheets()}.get(f'Tiket {bulan}')
-            if tab is None:
-                tab = ss.add_worksheet(title=f'Tiket {bulan}', rows=len(data), cols=len(KOLOM))
-                tab.freeze(rows=1)
-            elif tab.row_count < len(data):
-                tab.resize(rows=len(data))
-            for i in range(0, len(data), POTONG):
-                tab.update(range_name=f'A{i + 1}', values=data[i:i + POTONG], value_input_option='RAW')
-            if tab.row_count > len(data): tab.resize(rows=max(len(data), 2))     # sisa baris lama dibuang paling akhir
-        except Exception as e:
-            kode = getattr(getattr(e, 'response', None), 'status_code', None)
-            raise SalinanError('sheet hanya bisa dilihat, ubah izinnya menjadi Editor' if kode == 403 else 'Google Sheet sedang tidak bisa ditulis') from None
-        hasil[bulan] = len(data) - 1
-    return hasil
+def susun(lama, rows):
+    """(ubah, tambah) dari isi sheet sekarang. ubah = {nomor baris: isi}; baris yang isinya sama tidak ditulis ulang."""
+    kolom = list(KOLOM.values())
+    if not any(any(str(c).strip() for c in r) for r in lama):
+        ubah, letak = {1: [JUDUL], 2: kolom + ['Catatan']}, {}
+    elif len(lama) < 2 or [str(c).strip() for c in lama[1][:len(kolom)]] != kolom:
+        raise SalinanError(f'judul kolom pada tab {TAB} berubah; kembalikan baris 2 seperti semula')
+    else:
+        ubah, letak = {}, {}
+        for i, r in enumerate(lama[2:], 3):
+            if len(r) > 1 and str(r[1]).strip(): letak.setdefault(arsip.kunci(r[1]), i)
+    tambah = []
+    for r in sorted({r['kunci_utama']: r for r in rows}.values(), key=lambda r: (str(r.get('dibuat') or ''), r['nomor'])):
+        isi, i = baris(r), letak.get(arsip.kunci(r['nomor']))
+        if i is None:
+            tambah.append(isi)
+        else:
+            ada = [str(c) for c in lama[i - 1][:len(kolom)]]
+            ada += [''] * (len(kolom) - len(ada))
+            if isi[-1] >= ada[-1] and isi != ada: ubah[i] = isi
+    return ubah, tambah
+
+
+def tulis(ss, store, hari_ini):
+    """Perbarui tab. Mengembalikan (jumlah baris baru, jumlah baris diperbarui)."""
+    rows = [r for r in store.tiket(MULAI, hari_ini, hanya_pic=True) if r['sumber'] in tiara.TIARA_SOURCES]
+    try:
+        tab = {w.title: w for w in ss.worksheets()}.get(TAB)
+        if tab is None: raise SalinanError(f'tab {TAB} tidak ditemukan')
+        lama = tab.get(f'A1:{AKHIR}{tab.row_count}')
+        ubah, tambah = susun(lama, rows)
+        kirim = [{'range': f'A{i}', 'values': [v]} for i, v in ubah.items()]
+        if tambah:
+            mulai = max(len(lama), 2) + 1
+            if tab.row_count < mulai + len(tambah) - 1: tab.resize(rows=mulai + len(tambah) - 1)
+            kirim.append({'range': f'A{mulai}', 'values': tambah})
+        if kirim: tab.batch_update(kirim, value_input_option='RAW')
+    except SalinanError:
+        raise
+    except Exception as e:
+        kode = getattr(getattr(e, 'response', None), 'status_code', None)
+        raise SalinanError('sheet hanya bisa dilihat, ubah izinnya menjadi Editor' if kode == 403 else 'Google Sheet sedang tidak bisa ditulis') from None
+    return len(tambah), len([i for i in ubah if i > 2])
