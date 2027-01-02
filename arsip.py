@@ -2,6 +2,7 @@
 
 Modul ini tanpa Streamlit supaya mudah diuji. Aturan `kunci` harus sama dengan analisa_tiket.py di SiRapi.
 """
+import os
 import re
 
 import pandas as pd
@@ -9,6 +10,8 @@ import requests
 
 import maintenance
 import tiara
+
+VERSI_BERKAS = os.path.getmtime(__file__)     # dipakai app.py untuk mengenali modul lama setelah pembaruan
 
 BATCH = 500
 TIME_FIELDS = {'dibuat': 'Dibuat', 'take_over': 'Take Over', 'check_in': 'Check In', 'submit': 'Submit',

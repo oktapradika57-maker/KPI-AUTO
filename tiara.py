@@ -4,12 +4,15 @@ Modul ini murni pandas (tanpa Streamlit) supaya mudah diuji.
 Acuan validasi adalah kolom "iWFM Ticket Number": awalan BPS- / TS- / FNA- menentukan
 jenis tiket. Nama file dan nomor TIARA TIDAK dipakai, karena tiket FNA bernomor TIARA "TSF...".
 """
+import os
 import csv
 import io
 import re
 from datetime import datetime
 
 import pandas as pd
+
+VERSI_BERKAS = os.path.getmtime(__file__)     # dipakai app.py untuk mengenali modul lama setelah pembaruan
 
 TIARA_SOURCES = ['BPS', 'TS', 'FNA']
 COL_IWFM = 'iWFM Ticket Number'

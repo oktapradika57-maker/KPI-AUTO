@@ -2,11 +2,14 @@
 
 Jenis tiket ditentukan dari awalan nomor tiket, karena nama file kedua export sama-sama "MAINTENANCE_...".
 """
+import os
 import re
 
 import pandas as pd
 
 import tiara
+
+VERSI_BERKAS = os.path.getmtime(__file__)     # dipakai app.py untuk mengenali modul lama setelah pembaruan
 
 SOURCES = {'PMS': 'PM Site', 'PMG': 'PM Genset'}
 COL_TICKET, COL_REF = 'Ticket : Ticket Number', 'Ticket : Ref Number 2'
